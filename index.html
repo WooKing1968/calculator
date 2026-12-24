@@ -1,0 +1,997 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>공학용 계산기</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  --page: #d9dfe2; --ink: #1b2226; --muted: #55636b;
+  --body: #262e33; --lcd: #cbd8c4; --lcd-line: #a9b9a2; --lcd-ink: #17201a; --lcd-muted: #48584a;
+  --fn: #3b464d; --num: #eef1f2; --op: #b9c4ca; --go: #e2673a; --second: #f0c04c;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100vh; padding: 20px 16px; background: var(--page); color: var(--ink);
+  font-family: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+}
+main {
+  max-width: 940px; margin: 0 auto; display: grid; gap: 28px;
+  grid-template-columns: minmax(0, 520px) minmax(0, 1fr); align-items: start;
+}
+.calc { background: var(--body); border-radius: 18px; padding: 18px; }
+.lcd { background: var(--lcd); color: var(--lcd-ink); border-radius: 8px; padding: 12px 14px; }
+.status { display: flex; gap: 12px; font-size: 13px; color: var(--lcd-muted); min-height: 20px; }
+.status b { color: var(--lcd-ink); }
+#wheel { margin-left: auto; border: 1px solid var(--lcd-muted); border-radius: 5px; background: none;
+  color: inherit; font: inherit; padding: 2px 9px; cursor: pointer; }
+#wheel[aria-pressed=true] { background: var(--lcd-ink); color: var(--lcd); }
+.label { font-size: 13px; color: var(--lcd-muted); }
+#expr {
+  width: 100%; border: 0; outline: 0; background: transparent; color: inherit;
+  font: 22px/1.5 var(--mono); padding: 2px 0;
+}
+.out { border-top: 1px solid var(--lcd-line); margin-top: 8px; padding-top: 8px; min-height: 142px; }
+#main { font: 600 30px/1.3 var(--mono); text-align: right; overflow-wrap: anywhere; }
+#main.error { font: 600 18px/1.5 inherit; font-family: inherit; color: #9c2413; }
+#details { margin: 6px 0 0; font-size: 14px; }
+#details div { display: flex; gap: 12px; justify-content: space-between; }
+#details dt { color: var(--lcd-muted); flex: none; }
+#details dd { margin: 0; font-family: var(--mono); text-align: right; overflow-wrap: anywhere;
+  max-height: 110px; overflow-y: auto; }
+.keys { display: grid; grid-template-columns: repeat(6, 1fr); gap: 7px; margin-top: 14px; }
+.keys button {
+  height: 40px; border: 0; border-radius: 7px; font: 16px/1 var(--mono); cursor: pointer;
+  background: var(--fn); color: #f3f6f7; padding: 0; touch-action: manipulation;
+}
+.keys .num { background: var(--num); color: var(--ink); font-size: 19px; font-weight: 600; }
+.keys .op { background: var(--op); color: var(--ink); font-size: 19px; }
+.keys .go { background: var(--go); color: #1d0d06; font-size: 22px; font-weight: 700; }
+.keys .second { color: var(--second); }
+.keys .second[aria-pressed=true] { background: var(--second); color: var(--ink); }
+.keys button:hover { filter: brightness(1.1); }
+.keys button:active { transform: translateY(1px); }
+button:focus-visible { outline: 3px solid #5bb0e8; outline-offset: 1px; }
+h1 { font-size: 22px; margin: 4px 0 6px; }
+h2 { font-size: 16px; margin: 0; }
+.side p { margin: 0 0 22px; color: var(--muted); font-size: 14px; line-height: 1.65; word-break: keep-all; }
+.side code { font-family: var(--mono); color: var(--ink); }
+.head { display: flex; justify-content: space-between; align-items: baseline;
+  border-bottom: 1px solid #b4bfc5; padding-bottom: 8px; }
+.head button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
+#history { list-style: none; margin: 0; padding: 0; max-height: 480px; overflow-y: auto; }
+#history button {
+  width: 100%; border: 0; border-bottom: 1px solid #c5ced3; background: none; color: inherit;
+  text-align: right; padding: 10px 4px; cursor: pointer; font-family: var(--mono); overflow-wrap: anywhere;
+}
+#history button:hover { background: #cfd7db; }
+#history span { display: block; font-size: 14px; color: var(--muted); }
+#history strong { font-size: 17px; }
+#empty { font-size: 14px; color: var(--muted); padding: 14px 0; }
+@media (max-width: 780px) {
+  body { padding: 12px; }
+  main { grid-template-columns: minmax(0, 1fr); }
+  .calc { padding: 12px; }
+  #main { font-size: 23px; }
+}
+</style>
+</head>
+<body>
+<!-- 계산을 맡은 파이썬 코드. 브라우저 안에서 Pyodide가 실행한다. -->
+<script type="text/python" id="python">
+import json
+import math
+import re
+import sys
+from decimal import Decimal, localcontext
+from fractions import Fraction
+
+if hasattr(sys, "set_int_max_str_digits"):
+    sys.set_int_max_str_digits(0)  # 큰 정수도 끝까지 출력 (크기는 MAX_BITS로 제한)
+
+MAX_BITS = 1_100_000    # 정확값으로 다루는 정수의 최대 크기 (약 33만 자리)
+MAX_FACTORIAL = 5_000
+MAX_LENGTH = 1_000      # 수식의 최대 글자 수
+
+
+class CalcError(Exception):
+    """사용자에게 보여 줄 오류. pos는 수식에서 문제가 된 위치."""
+
+    def __init__(self, message, pos=None):
+        super().__init__(message)
+        self.pos = pos
+
+
+# ─────────────────────────────── 1. 계산 함수 ───────────────────────────────
+
+class Wheel:
+    """휠 이론에서 추가되는 두 원소: ∞ = 1/0, ⊥ = 0/0. 부호가 없어 -∞ = ∞, -⊥ = ⊥."""
+
+    def __init__(self, symbol):
+        self.symbol = symbol
+
+    def __neg__(self):
+        return self
+
+
+INF, BOTTOM = Wheel("∞"), Wheel("⊥")
+WHEEL = {"∞": INF, "⊥": BOTTOM}
+
+
+def is_int(x):
+    return isinstance(x, Fraction) and x.denominator == 1
+
+
+def need_int(x, name):
+    if not is_int(x):
+        raise CalcError(f"{name}에는 정수를 넣어야 합니다")
+    return x.numerator
+
+
+def check(x):
+    """너무 큰 값, 무한대, NaN을 걸러 낸다."""
+    if isinstance(x, Wheel):
+        return x
+    if isinstance(x, Fraction):
+        if max(x.numerator.bit_length(), x.denominator.bit_length()) > MAX_BITS:
+            raise CalcError("결과가 너무 큽니다")
+        return x
+    if math.isnan(x) or math.isinf(x):
+        raise CalcError("결과가 너무 크거나 정의되지 않습니다")
+    return x
+
+
+def divide(a, b):
+    if b == 0:
+        raise CalcError("0으로 나눌 수 없습니다")
+    return a / b
+
+
+def wheel_inverse(x):
+    """휠의 단항 연산 /x."""
+    if x is BOTTOM:
+        return BOTTOM
+    if x is INF:
+        return Fraction(0)
+    return INF if x == 0 else 1 / x
+
+
+def wheel_calc(op, a, b):
+    """휠 이론의 사칙연산과 정수 거듭제곱."""
+    if op == "^":
+        if not (isinstance(a, Wheel) or isinstance(b, Wheel) or a == 0):
+            return power(a, b)
+        if not is_int(b) or b == 0:
+            if a == 0 and not isinstance(b, Wheel) and b > 0:
+                return Fraction(0)
+            raise CalcError("∞, ⊥, 0의 거듭제곱은 지수가 0이 아닌 정수일 때만 계산합니다")
+        return a if b > 0 else wheel_inverse(a)
+    if op == "/":
+        if not isinstance(a, Wheel) and not isinstance(b, Wheel) and b != 0:
+            return a / b
+        return wheel_calc("*", a, wheel_inverse(b))
+    if a is BOTTOM or b is BOTTOM:
+        return BOTTOM
+    if op == "*":
+        if a is INF or b is INF:
+            return BOTTOM if a == 0 or b == 0 else INF  # 0 × ∞ = ⊥
+        return a * b
+    if a is INF or b is INF:
+        return BOTTOM if a is b else INF                # ∞ + ∞ = ∞ - ∞ = ⊥
+    return a + b if op == "+" else a - b
+
+
+def calc(op, a, b, wheel):
+    if wheel:
+        return wheel_calc(op, a, b)
+    if op == "^":
+        return power(a, b)
+    if op == "/":
+        return divide(a, b)
+    return a + b if op == "+" else a - b if op == "-" else a * b
+
+
+def int_root(n, k):
+    """n >= 0의 k제곱근의 정수 부분."""
+    if n < 2:
+        return n
+    if k == 2:
+        return math.isqrt(n)
+    x = 1 << (n.bit_length() // k + 1)
+    while True:
+        y = ((k - 1) * x + n // x ** (k - 1)) // k
+        if y >= x:
+            return x
+        x = y
+
+
+def power(a, b):
+    if a == 0:
+        if b == 0:
+            raise CalcError("0^0은 정의하지 않습니다")
+        if b < 0:
+            raise CalcError("0으로 나눌 수 없습니다")
+        return Fraction(0)
+
+    if isinstance(a, Fraction) and isinstance(b, Fraction):
+        p, q = b.numerator, b.denominator
+        if a < 0 and q % 2 == 0:
+            raise CalcError("음수의 짝수 제곱근은 실수가 아닙니다")
+        sign = -1 if a < 0 and p % 2 else 1
+        n, d = abs(a.numerator), a.denominator
+        if q <= 64:  # 근이 유리수로 딱 떨어지면 정확하게 계산
+            rn, rd = int_root(n, q), int_root(d, q)
+            if rn ** q == n and rd ** q == d:
+                if (max(rn, rd).bit_length() - 1) * abs(p) > MAX_BITS:
+                    raise CalcError("결과가 너무 큽니다")
+                return sign * Fraction(rn, rd) ** p
+        return sign * float(abs(a)) ** float(b)
+
+    if a < 0 and float(b) != math.floor(b):
+        raise CalcError("음수의 거듭제곱 결과가 실수가 아닙니다")
+    return float(a) ** float(b)
+
+
+def sqrt(x):
+    if x < 0:
+        raise CalcError("음수의 제곱근은 실수가 아닙니다")
+    return power(x, Fraction(1, 2))
+
+
+def root(n, x):
+    return power(x, divide(Fraction(1), n))
+
+
+def factorial(x):
+    n = need_int(x, "팩토리얼(!)")
+    if n < 0:
+        raise CalcError("음수의 팩토리얼은 정의되지 않습니다")
+    if n > MAX_FACTORIAL:
+        raise CalcError(f"팩토리얼은 {MAX_FACTORIAL}!까지 계산합니다")
+    return Fraction(math.factorial(n))
+
+
+def natural_log(x):
+    if x <= 0:
+        raise CalcError("로그의 진수는 양수여야 합니다")
+    if isinstance(x, Fraction):
+        if x.denominator == 1:
+            return math.log(x.numerator)
+        if 0.5 < x < 2:
+            return math.log1p(float(x - 1))
+        return math.log(x.numerator) - math.log(x.denominator)
+    return math.log(x)
+
+
+def exact_log(base, x):
+    """base^k = x인 정수 k가 있으면 돌려준다."""
+    if not (isinstance(base, Fraction) and isinstance(x, Fraction)):
+        return None
+    k = round(natural_log(x) / natural_log(base))
+    size = max(base.numerator, base.denominator).bit_length()
+    if size * abs(k) <= MAX_BITS and base ** k == x:
+        return Fraction(k)
+    return None
+
+
+def log(*args):
+    """log(x)는 상용로그, log(b, x)는 밑이 b인 로그."""
+    base, x = (Fraction(10), args[0]) if len(args) == 1 else args
+    if base <= 0 or base == 1:
+        raise CalcError("로그의 밑은 1이 아닌 양수여야 합니다")
+    top = natural_log(x)
+    exact = exact_log(base, x)
+    return exact if exact is not None else top / natural_log(base)
+
+
+def ln(x):
+    return Fraction(0) if x == 1 else natural_log(x)
+
+
+def exp(x):
+    return Fraction(1) if x == 0 else math.exp(x)
+
+
+def combination(n, r):
+    n, r = need_int(n, "nCr"), need_int(r, "nCr")
+    if n < 0 or r < 0:
+        raise CalcError("nCr에는 0 이상의 정수를 넣어야 합니다")
+    if n > 100_000 and min(r, n - r) > 1_000:
+        raise CalcError("nCr의 값이 너무 큽니다")
+    return Fraction(math.comb(n, r))
+
+
+def permutation(n, r):
+    n, r = need_int(n, "nPr"), need_int(r, "nPr")
+    if n < 0 or r < 0:
+        raise CalcError("nPr에는 0 이상의 정수를 넣어야 합니다")
+    if r <= n and r > MAX_FACTORIAL:
+        raise CalcError("nPr의 값이 너무 큽니다")
+    return Fraction(math.perm(n, r))
+
+
+def gcd(*args):
+    result = 0
+    for x in args:
+        result = math.gcd(result, need_int(x, "gcd"))
+    return Fraction(result)
+
+
+def lcm(*args):
+    result = 1
+    for x in args:
+        n = need_int(x, "lcm")
+        if n == 0:
+            return Fraction(0)
+        result = abs(result * n) // math.gcd(result, n)
+        check(Fraction(result))
+    return Fraction(result)
+
+
+def modulo(a, b):
+    if b == 0:
+        raise CalcError("0으로 나눌 수 없습니다")
+    return a % b
+
+
+HALF_TURN = {"DEG": 180, "GRAD": 200}
+
+
+def trig(name, x, mode):
+    """sin, cos, tan. DEG/GRAD에서는 특수각을 정확하게 계산한다."""
+    if mode != "RAD":
+        half = HALF_TURN[mode]
+        x = x % (2 * half)
+        if isinstance(x, Fraction):
+            turn = x / half  # 단위: π
+            table = {Fraction(0): 0, Fraction(1, 6): Fraction(1, 2),
+                     Fraction(1, 2): 1, Fraction(5, 6): Fraction(1, 2),
+                     Fraction(1): 0, Fraction(7, 6): Fraction(-1, 2),
+                     Fraction(3, 2): -1, Fraction(11, 6): Fraction(-1, 2)}
+            if name == "sin" and turn in table:
+                return Fraction(table[turn])
+            if name == "cos" and (turn + Fraction(1, 2)) % 2 in table:
+                return Fraction(table[(turn + Fraction(1, 2)) % 2])
+            if name == "tan":
+                if turn % 1 == Fraction(1, 2):
+                    raise CalcError("이 각에서 tan은 정의되지 않습니다")
+                if turn % Fraction(1, 4) == 0:
+                    return Fraction({0: 0, 1: 1, 3: -1}[int(turn % 1 * 4)])
+        x = float(x) * math.pi / half
+    elif x == 0:
+        return Fraction(1 if name == "cos" else 0)
+
+    x = float(x)
+
+    def snap(value):  # sin(π)가 1.2e-16이 되는 식의 반올림 오차 제거
+        return 0.0 if abs(x) > 1 and abs(value) <= 2.3e-16 * abs(x) else value
+
+    if name == "tan":
+        c = snap(math.cos(x))
+        if c == 0:
+            raise CalcError("이 각에서 tan은 정의되지 않습니다")
+        return snap(math.sin(x)) / c
+    return snap(getattr(math, name)(x))
+
+
+def inverse_trig(name, x, mode):
+    if name != "atan" and not -1 <= x <= 1:
+        raise CalcError(f"{name}의 입력은 -1 이상 1 이하여야 합니다")
+    value = getattr(math, name)(x)
+    return value if mode == "RAD" else value / math.pi * HALF_TURN[mode]
+
+
+def hyperbolic(name, x):
+    if name == "acosh" and x < 1:
+        raise CalcError("acosh의 입력은 1 이상이어야 합니다")
+    if name == "atanh" and not -1 < x < 1:
+        raise CalcError("atanh의 입력은 -1과 1 사이여야 합니다")
+    return getattr(math, name)(x)
+
+
+# 이름: (함수, 최소 인수 개수, 최대 인수 개수). 새 함수는 여기에 한 줄 추가하면 된다.
+FUNCTIONS = {
+    "ln": (ln, 1, 1),
+    "log": (log, 1, 2),
+    "exp": (exp, 1, 1),
+    "sqrt": (sqrt, 1, 1),
+    "cbrt": (lambda x: power(x, Fraction(1, 3)), 1, 1),
+    "root": (root, 2, 2),
+    "abs": (abs, 1, 1),
+    "floor": (lambda x: Fraction(math.floor(x)), 1, 1),
+    "ceil": (lambda x: Fraction(math.ceil(x)), 1, 1),
+    "nCr": (combination, 2, 2),
+    "nPr": (permutation, 2, 2),
+    "gcd": (gcd, 1, 50),
+    "lcm": (lcm, 1, 50),
+    "mod": (modulo, 2, 2),
+}
+TRIG = ("sin", "cos", "tan")
+INVERSE_TRIG = ("asin", "acos", "atan")
+HYPERBOLIC = ("sinh", "cosh", "tanh", "asinh", "acosh", "atanh")
+CONSTANTS = {"pi": math.pi, "π": math.pi, "e": math.e}
+
+
+# ─────────────────────────────── 2. 수식 해석기 ──────────────────────────────
+
+NAMES = sorted([*FUNCTIONS, *TRIG, *INVERSE_TRIG, *HYPERBOLIC, *CONSTANTS, *WHEEL, "Ans", "M"],
+               key=len, reverse=True)
+TOKEN = re.compile(
+    r"\s*(?:(?P<num>(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:E[+-]?[0-9]+)?)"
+    r"|(?P<name>" + "|".join(NAMES) + r")"
+    r"|(?P<op>[-+*/^!%(),√]))")
+SYMBOLS = str.maketrans({"×": "*", "·": "*", "÷": "/", "−": "-", "–": "-"})
+
+
+def tokenize(text):
+    text = text.translate(SYMBOLS)
+    tokens, pos = [], 0
+    while text[pos:].strip():
+        m = TOKEN.match(text, pos)
+        if not m:
+            pos += len(text[pos:]) - len(text[pos:].lstrip())
+            raise CalcError(f"알 수 없는 입력입니다: {text[pos]}", pos)
+        tokens.append((m.lastgroup, m.group(m.lastgroup), m.start(m.lastgroup)))
+        pos = m.end()
+    tokens.append(("end", "", len(text)))
+    return tokens
+
+
+class Parser:
+    """
+    식   : 항 (('+' | '-') 항)*
+    항   : 부호 (('*' | '/') 부호 | 생략된 곱셈)*
+    부호 : ('-' | '+') 부호 | 거듭제곱
+    거듭제곱 : 후위 ('^' 부호)?            2^3^2 = 2^(3^2),  -2^2 = -(2^2)
+    후위 : 기본 ('!' | '%')*
+    기본 : 숫자 | 상수 | 함수 '(' 식, ... ')' | '(' 식 ')' | '√' 기본
+    """
+
+    def __init__(self, text, mode, variables, wheel=False):
+        self.tokens = tokenize(text)
+        self.i = 0
+        self.mode = mode
+        self.variables = variables
+        self.wheel = wheel
+
+    @property
+    def token(self):
+        return self.tokens[self.i]
+
+    def accept(self, *ops):
+        kind, value, _ = self.token
+        if kind == "op" and value in ops:
+            self.i += 1
+            return value
+        return None
+
+    def run(self, pos, fn, *args):
+        """계산을 실행하고, 오류에 수식 위치를 붙인다."""
+        try:
+            if fn is not calc and any(isinstance(x, Wheel) for x in args):
+                raise CalcError("∞와 ⊥는 사칙연산과 정수 거듭제곱에만 쓸 수 있습니다")
+            return check(fn(*args))
+        except CalcError as err:
+            if err.pos is None:
+                err.pos = pos
+            raise
+        except OverflowError:
+            raise CalcError("결과가 너무 큽니다", pos) from None
+
+    def parse(self):
+        if self.token[0] == "end":
+            raise CalcError("수식을 입력하세요", 0)
+        value = self.expression()
+        kind, text, pos = self.token
+        if kind != "end":
+            raise CalcError(f"'{text}' 앞을 확인하세요", pos)
+        return value
+
+    def expression(self):
+        value = self.term()
+        while True:
+            pos = self.token[2]
+            op = self.accept("+", "-")
+            if not op:
+                return value
+            other = self.term()
+            value = self.run(pos, calc, op, value, other, self.wheel)
+
+    def term(self):
+        value = self.unary()
+        while True:
+            kind, text, pos = self.token
+            op = self.accept("*", "/")
+            if op:
+                other = self.unary()
+            elif kind == "name" or (kind == "op" and text in "(√"):
+                op, other = "*", self.power()  # 2π, 3sin(30), (1+2)(3+4)
+            else:
+                return value
+            value = self.run(pos, calc, op, value, other, self.wheel)
+
+    def unary(self):
+        if self.accept("-"):
+            return -self.unary()
+        if self.accept("+"):
+            return self.unary()
+        return self.power()
+
+    def power(self):
+        value = self.postfix()
+        pos = self.token[2]
+        if self.accept("^"):
+            return self.run(pos, calc, "^", value, self.unary(), self.wheel)
+        return value
+
+    def postfix(self):
+        value = self.primary()
+        while True:
+            pos = self.token[2]
+            op = self.accept("!", "%")
+            if not op:
+                return value
+            if op == "!":
+                value = self.run(pos, factorial, value)
+            else:
+                value = self.run(pos, calc, "/", value, Fraction(100), self.wheel)
+
+    def close(self):
+        # 수식 끝에서 빠진 닫는 괄호는 자동으로 채운다.
+        if not self.accept(")") and self.token[0] != "end":
+            raise CalcError("닫는 괄호 )가 필요합니다", self.token[2])
+
+    def primary(self):
+        kind, text, pos = self.token
+        self.i += 1
+        if kind == "num":
+            if "E" in text and abs(int(text.split("E")[1])) > 10_000:
+                raise CalcError("지수가 너무 큽니다", pos)
+            return Fraction(text.replace(".E", "E").rstrip("."))
+        if kind == "op" and text == "(":
+            value = self.expression()
+            self.close()
+            return value
+        if kind == "op" and text == "√":
+            return self.run(pos, sqrt, self.primary())
+        if kind == "name":
+            if text in CONSTANTS:
+                return CONSTANTS[text]
+            if text in WHEEL or text in ("Ans", "M"):
+                value = WHEEL.get(text) or self.variables.get(text, Fraction(0))
+                if isinstance(value, Wheel) and not self.wheel:
+                    raise CalcError("∞와 ⊥는 휠 이론을 켜야 쓸 수 있습니다", pos)
+                return value
+            return self.call(text, pos)
+        self.i -= 1
+        if kind == "end":
+            raise CalcError("수식이 끝나지 않았습니다", pos)
+        raise CalcError(f"'{text}' 앞에 값이 필요합니다", pos)
+
+    def call(self, name, pos):
+        if not self.accept("("):
+            raise CalcError(f"{name} 뒤에 괄호가 필요합니다. 예: {name}(…)", self.token[2])
+        args = [self.expression()]
+        while self.accept(","):
+            args.append(self.expression())
+        self.close()
+
+        if name in TRIG:
+            fn, low, high = (lambda x: trig(name, x, self.mode)), 1, 1
+        elif name in INVERSE_TRIG:
+            fn, low, high = (lambda x: inverse_trig(name, x, self.mode)), 1, 1
+        elif name in HYPERBOLIC:
+            fn, low, high = (lambda x: hyperbolic(name, x)), 1, 1
+        else:
+            fn, low, high = FUNCTIONS[name]
+        if not low <= len(args) <= high:
+            count = str(low) if low == high else f"{low}~{high}"
+            raise CalcError(f"{name}에는 값이 {count}개 필요합니다", pos)
+        return self.run(pos, fn, *args)
+
+
+def evaluate(text, mode="DEG", variables=None, wheel=False):
+    """수식 문자열을 계산해 Fraction(정확값) 또는 float(근삿값)을 돌려준다.
+
+    wheel=True이면 0으로 나누기를 허용하고 INF(∞)나 BOTTOM(⊥)도 돌려준다.
+    """
+    if len(text) > MAX_LENGTH:
+        raise CalcError(f"수식은 {MAX_LENGTH}자까지 입력할 수 있습니다")
+    if mode not in ("DEG", "RAD", "GRAD"):
+        raise CalcError("각도 단위가 올바르지 않습니다")
+    try:
+        return Parser(text, mode, variables or {}, wheel).parse()
+    except RecursionError:
+        raise CalcError("괄호가 너무 깊습니다") from None
+
+
+# ─────────────────────────────── 3. 출력 형식 ───────────────────────────────
+
+def is_prime(n):
+    """밀러-라빈 판정. 아래 밑으로는 3.3×10^24까지 확정적이다."""
+    if n < 2:
+        return False
+    bases = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41)
+    for p in bases:
+        if n % p == 0:
+            return n == p
+    d, s = n - 1, 0
+    while d % 2 == 0:
+        d, s = d // 2, s + 1
+    for a in bases:
+        x = pow(a, d, n)
+        if x in (1, n - 1):
+            continue
+        for _ in range(s - 1):
+            x = x * x % n
+            if x == n - 1:
+                break
+        else:
+            return False
+    return True
+
+
+def factorize(n):
+    """소인수 목록 (작은 소수로 나눈 뒤 폴라드 로)."""
+    factors = []
+    for p in range(2, 1000):
+        while n % p == 0:
+            factors.append(p)
+            n //= p
+    stack = [n] if n > 1 else []
+    while stack:
+        m = stack.pop()
+        if is_prime(m):
+            factors.append(m)
+            continue
+        r = math.isqrt(m)
+        d = r if r * r == m else m
+        c = 0
+        while d == m:
+            c += 1
+            x = y = 2
+            d = 1
+            while d == 1:
+                x = (x * x + c) % m
+                y = (y * y + c) % m
+                y = (y * y + c) % m
+                d = math.gcd(x - y, m)
+        stack += [d, m // d]
+    return sorted(factors)
+
+
+SUPERSCRIPT = str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
+def factor_text(n):
+    factors = factorize(n)
+    if len(factors) == 1:
+        return "소수"
+    parts = []
+    for p in sorted(set(factors)):
+        k = factors.count(p)
+        parts.append(str(p) + (str(k).translate(SUPERSCRIPT) if k > 1 else ""))
+    return " × ".join(parts)
+
+
+def decimal_text(d, digits):
+    """Decimal을 유효숫자 digits자리로. 아주 크거나 작으면 a × 10ⁿ 꼴."""
+    with localcontext() as ctx:
+        ctx.prec = digits
+        d = +d
+    if d == 0:
+        return "0"
+    exponent = d.adjusted()
+    if -7 <= exponent < digits:
+        text = format(d, "f")
+        return text.rstrip("0").rstrip(".") if "." in text else text
+    text = format(d.scaleb(-exponent), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return f"{text} × 10{str(exponent).translate(SUPERSCRIPT)}"
+
+
+def describe(x):
+    """계산 결과를 화면에 보낼 형태로 바꾼다."""
+    out = {"approx": False, "details": []}
+    if isinstance(x, Wheel):
+        out["raw"] = out["main"] = x.symbol
+        out["details"].append(["휠 이론", "1/0 (부호 없는 무한대)" if x is INF else "0/0 (모든 연산을 흡수)"])
+        return out
+    if isinstance(x, float):
+        out["raw"] = repr(x)
+        out["main"] = decimal_text(Decimal(x), 14)
+        out["approx"] = True
+        return out
+
+    n, d = x.numerator, x.denominator
+    out["raw"] = f"{n}/{d}"
+    if d == 1:
+        text = str(n)
+        count = len(text.lstrip("-"))
+        if count <= 21:
+            out["main"] = text
+        else:
+            out["main"] = decimal_text(Decimal(n), 15)
+            out["approx"] = True
+            out["details"].append([f"정확값 ({count:,}자리)", text])
+        if 2 <= n <= 10 ** 18:
+            out["details"].append(["소인수분해", factor_text(n)])
+        return out
+
+    with localcontext() as ctx:
+        ctx.prec = 40
+        value = Decimal(n) / Decimal(d)
+        exact = value * d == n and len(value.normalize().as_tuple().digits) <= 15
+    out["main"] = decimal_text(value, 15)
+    out["approx"] = not exact
+    out["details"].append(["분수", f"{n}/{d}"])
+    if abs(n) > d:
+        q, r = divmod(abs(n), d)
+        out["details"].append(["대분수", f"{'-' if n < 0 else ''}{q} + {r}/{d}" if n > 0
+                               else f"-({q} + {r}/{d})"])
+    return out
+
+
+def restore(raw):
+    """describe()의 raw 문자열을 다시 값으로 (Ans, M에 사용)."""
+    if not isinstance(raw, str) or len(raw) > 700_000:
+        raise CalcError("저장된 값을 읽을 수 없습니다")
+    if raw in WHEEL:
+        return WHEEL[raw]
+    try:
+        return check(Fraction(raw) if re.fullmatch(r"-?[0-9]+/[0-9]+", raw) else float(raw))
+    except (ValueError, ZeroDivisionError):
+        raise CalcError("저장된 값을 읽을 수 없습니다") from None
+
+
+def handle_calc(data):
+    try:
+        if not isinstance(data, dict) or not isinstance(data.get("expr"), str):
+            raise CalcError("요청 형식이 올바르지 않습니다")
+        stored = data.get("vars")
+        stored = stored if isinstance(stored, dict) else {}
+        variables = {k: restore(stored[k]) for k in ("Ans", "M") if k in stored}
+        return describe(evaluate(data["expr"], data.get("mode", "DEG"), variables,
+                                 data.get("wheel") is True))
+    except CalcError as err:
+        return {"error": str(err), "pos": err.pos}
+    except (ArithmeticError, ValueError):
+        return {"error": "계산할 수 없는 식입니다", "pos": None}
+
+
+def calculate_json(text):
+    return json.dumps(handle_calc(json.loads(text)), ensure_ascii=False)
+</script>
+<main>
+  <section class="calc" aria-label="계산기">
+    <div class="lcd">
+      <div class="status"><b id="mode">DEG</b><span id="mem"></span>
+        <button id="wheel" type="button" aria-pressed="false">휠 이론 꺼짐</button></div>
+      <label class="label" for="expr">입력</label>
+      <input id="expr" inputmode="none" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="1000" autofocus>
+      <div class="out" aria-live="polite">
+        <div class="label">출력</div>
+        <div id="main" style="font-size:18px">파이썬을 불러오는 중…</div>
+        <dl id="details"></dl>
+      </div>
+    </div>
+    <div class="keys" id="keys"></div>
+  </section>
+  <section class="side">
+    <h1>공학용 계산기</h1>
+    <p>키보드로도 입력할 수 있습니다. <code>Enter</code>는 계산, <code>Esc</code>는 전체 지우기입니다.<br>
+    <code>log(x)</code>는 상용로그, <code>log(2,8)</code>은 밑이 2인 로그, <code>root(3,8)</code>은 세제곱근입니다.<br>
+    <b>휠 이론</b>을 켜면 0으로 나눌 수 있습니다. <code>1/0</code>은 ∞, <code>0/0</code>은 ⊥입니다.</p>
+    <div class="head"><h2>계산 기록</h2><button id="clear" type="button">비우기</button></div>
+    <div id="empty">계산한 식이 여기에 쌓입니다. 누르면 다시 불러옵니다.</div>
+    <ul id="history"></ul>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const expr = $("expr");
+const MODES = ["DEG", "RAD", "GRAD"];
+const vars = {};            // Ans, M의 정확한 값
+let wheel = false, mode = 0, second = false, fresh = false, seq = 0;
+
+// [표시, 입력할 글자, 종류, 2nd 표시, 2nd 글자]  @로 시작하면 동작 키
+const KEYS = [
+  ["2nd","@second","second"], ["DEG","@mode"], ["◀","@left"], ["▶","@right"], ["⌫","@back"], ["AC","@clear"],
+  ["sin","sin(","","sin⁻¹","asin("], ["cos","cos(","","cos⁻¹","acos("], ["tan","tan(","","tan⁻¹","atan("],
+  ["ln","ln(","","eˣ","e^("], ["log","log(","","10ˣ","10^("], ["√","√(","","∛","cbrt("],
+  ["sinh","sinh(","","sinh⁻¹","asinh("], ["cosh","cosh(","","cosh⁻¹","acosh("], ["tanh","tanh(","","tanh⁻¹","atanh("],
+  ["x²","^2","","x³","^3"], ["xʸ","^","","ʸ√x","root("], ["x⁻¹","^(-1)"],
+  ["nCr","nCr("], ["nPr","nPr("], ["gcd","gcd("], ["lcm","lcm("], ["mod","mod("], ["⌊x⌋","floor(","","⌈x⌉","ceil("],
+  ["(","("], [")",")"], [",",","], ["n!","!"], ["%","%"], ["|x|","abs("],
+  ["π","π"], ["7","7","num"], ["8","8","num"], ["9","9","num"], ["÷","÷","op"], ["MC","@mc"],
+  ["e","e"], ["4","4","num"], ["5","5","num"], ["6","6","num"], ["×","×","op"], ["MR","M"],
+  ["EXP","E"], ["1","1","num"], ["2","2","num"], ["3","3","num"], ["−","-","op"], ["M−","@m-"],
+  ["Ans","Ans"], ["0","0","num"], [".",".","num"], ["=","@equals","go"], ["+","+","op"], ["M+","@m+"],
+];
+const NAMES = {"⌫":"한 칸 지우기", "◀":"커서 왼쪽", "▶":"커서 오른쪽", "AC":"전체 지우기", "=":"계산"};
+
+const buttons = KEYS.map(k => {
+  const b = document.createElement("button");
+  b.type = "button"; b.textContent = k[0]; b.className = k[2] || "";
+  if (NAMES[k[0]]) b.setAttribute("aria-label", NAMES[k[0]]);
+  b.addEventListener("mousedown", e => e.preventDefault());   // 입력창의 커서 유지
+  b.addEventListener("click", () => press(second && k[4] ? k[4] : k[1]));
+  $("keys").append(b);
+  return b;
+});
+
+function paint() {
+  buttons.forEach((b, i) => { if (KEYS[i][3]) b.textContent = second ? KEYS[i][3] : KEYS[i][0]; });
+  buttons[0].setAttribute("aria-pressed", second);
+  buttons[1].textContent = $("mode").textContent = MODES[mode];
+  $("mem").textContent = vars.M ? "M" : "";
+}
+
+function insert(text) {
+  if (fresh) {                       // 계산 직후: 연산자면 Ans에 이어서, 아니면 새 식
+    expr.value = /^[-+*/×÷^!%]/.test(text) ? "Ans" : "";
+    expr.setSelectionRange(expr.value.length, expr.value.length);
+    fresh = false;
+  }
+  expr.setRangeText(text, expr.selectionStart, expr.selectionEnd, "end");
+}
+
+function move(step) {
+  const p = Math.max(0, Math.min(expr.value.length, expr.selectionStart + step));
+  expr.setSelectionRange(p, p); fresh = false;
+}
+
+function clearAll() {
+  seq++; expr.value = ""; fresh = false; show({main: "0", details: []});
+}
+
+function press(key) {
+  expr.focus();
+  if (key === "@second") { second = !second; return paint(); }
+  if (key === "@mode") { mode = (mode + 1) % 3; return paint(); }
+  if (key === "@left") return move(-1);
+  if (key === "@right") return move(1);
+  if (key === "@clear") return clearAll();
+  if (key === "@mc") { delete vars.M; return paint(); }
+  if (key === "@equals") return equals();
+  if (key === "@m+" || key === "@m-") return memory(key[2]);
+  if (key === "@back") {
+    fresh = false;
+    let s = expr.selectionStart, e = expr.selectionEnd;
+    if (s === e) {                   // sin( 같은 이름은 한 번에 지움
+      const m = expr.value.slice(0, s).match(/(?:[A-Za-z]{2,}\(?|√\(|[\s\S])$/);
+      if (m) s -= m[0].length;
+    }
+    return expr.setRangeText("", s, e, "end");
+  }
+  insert(key);
+  if (second) { second = false; paint(); }
+}
+
+function show(r) {
+  $("main").removeAttribute("style");
+  $("main").className = r.error ? "error" : "";
+  $("main").textContent = r.error || (r.approx ? "≈ " : "") + r.main;
+  $("details").replaceChildren(...(r.details || []).map(([name, value]) => {
+    const row = document.createElement("div");
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = name; dd.textContent = value; row.append(dt, dd);
+    return row;
+  }));
+}
+
+// 파이썬(Pyodide)을 별도 작업자에서 실행해, 오래 걸리는 계산에도 화면이 멈추지 않게 한다.
+const PYODIDE = "https://cdn.jsdelivr.net/npm/pyodide@314.0.8/";
+const waiting = new Map();
+let nextId = 0, failed = false;
+const worker = new Worker(URL.createObjectURL(new Blob([`
+  const ready = (async () => {
+    const { loadPyodide } = await import("${PYODIDE}pyodide.mjs");
+    return loadPyodide({ indexURL: "${PYODIDE}" });
+  })();
+  let run;
+  onmessage = async ({ data }) => {
+    try {
+      const py = await ready;
+      if (data.source) {
+        py.runPython(data.source);
+        run = py.globals.get("calculate_json");
+        postMessage({ ready: true });
+      } else postMessage({ id: data.id, result: run(data.request) });
+    } catch (err) {
+      postMessage({ id: data.id, failed: !!data.source, error: String(err) });
+    }
+  };
+`], { type: "text/javascript" })), { type: "module" });
+const FAIL = "파이썬을 불러오지 못했습니다. 인터넷 연결을 확인하고 새로 고침하세요.";
+function fail() {
+  failed = true; show({ error: FAIL });
+  waiting.forEach(done => done({ error: FAIL })); waiting.clear();
+}
+worker.onerror = fail;
+worker.onmessage = ({ data }) => {
+  if (data.failed) return fail();
+  if (data.ready) { if (!waiting.size && !expr.value) show({ main: "0" }); return; }
+  waiting.get(data.id)(data.error ? { error: "계산하지 못했습니다" } : JSON.parse(data.result));
+  waiting.delete(data.id);
+};
+worker.postMessage({ source: $("python").textContent });
+
+function calculate(text) {
+  if (failed) return Promise.resolve({ error: FAIL });
+  return new Promise(done => {
+    waiting.set(++nextId, done);
+    worker.postMessage({ id: nextId, request: JSON.stringify({ expr: text, mode: MODES[mode], wheel, vars }) });
+  });
+}
+
+async function equals() {
+  const text = expr.value, id = ++seq;
+  if (!text.trim()) return;
+  $("details").replaceChildren(); $("main").className = ""; $("main").textContent = "계산 중…";
+  const r = await calculate(text);
+  if (id !== seq) return;            // 그 사이 새 계산이나 AC가 있었으면 무시
+  show(r);
+  if (r.error) {
+    if (r.pos != null && expr.value === text) expr.setSelectionRange(r.pos, r.pos);
+    return;
+  }
+  vars.Ans = r.raw;
+  fresh = expr.value === text;
+  remember(text, r);
+}
+
+async function memory(sign) {
+  const text = fresh ? "Ans" : expr.value.trim() || "Ans";   // 계산 직후에는 출력된 값을 더함
+  const value = await calculate(text);
+  if (value.error) return show(value);
+  const old = vars.Ans;
+  vars.Ans = value.raw;
+  const sum = await calculate("M" + sign + "Ans");
+  if (old === undefined) delete vars.Ans; else vars.Ans = old;
+  if (sum.error) return show(sum);
+  vars.M = sum.raw;
+  show({...sum, details: [["메모리", "M" + sign + " 저장됨"]]});
+  paint();
+}
+
+function remember(text, r) {
+  $("empty").hidden = true;
+  const li = document.createElement("li"), b = document.createElement("button");
+  const s = document.createElement("span"), v = document.createElement("strong");
+  b.type = "button"; s.textContent = text; v.textContent = (r.approx ? "≈ " : "= ") + r.main;
+  b.append(s, v); li.append(b);
+  b.addEventListener("click", () => {
+    seq++; expr.value = text; fresh = false; expr.focus();
+    expr.setSelectionRange(text.length, text.length);
+  });
+  $("history").prepend(li);
+  if ($("history").children.length > 100) $("history").lastChild.remove();
+}
+
+$("wheel").addEventListener("click", () => {
+  wheel = !wheel;
+  $("wheel").setAttribute("aria-pressed", wheel);
+  $("wheel").textContent = "휠 이론 " + (wheel ? "켜짐" : "꺼짐");
+  expr.focus();
+});
+$("clear").addEventListener("click", () => { $("history").replaceChildren(); $("empty").hidden = false; });
+
+expr.addEventListener("keydown", e => {
+  if (e.isComposing) return;
+  if (e.key === "Enter") { e.preventDefault(); equals(); }
+  else if (e.key === "Escape") clearAll();
+  else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && fresh) {
+    e.preventDefault(); insert(e.key);
+  } else if (e.key.length > 1 && !["Shift", "Control", "Alt", "Meta"].includes(e.key)) fresh = false;
+});
+expr.addEventListener("input", () => { fresh = false; });
+expr.addEventListener("click", () => { fresh = false; });
+paint();
+expr.focus();
+</script>
+</body>
+</html>
