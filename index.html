@@ -35,13 +35,13 @@ main {
 }
 .out { border-top: 1px solid var(--lcd-line); margin-top: 8px; padding-top: 8px; min-height: 142px; }
 #main { font: 600 30px/1.3 var(--mono); text-align: right; overflow-wrap: anywhere; }
-#main.error { font: 600 18px/1.5 inherit; font-family: inherit; color: #9c2413; }
+#main.error { font-size: 18px; line-height: 1.5; font-family: inherit; color: #9c2413; }
 #details { margin: 6px 0 0; font-size: 14px; }
 #details div { display: flex; gap: 12px; justify-content: space-between; }
 #details dt { color: var(--lcd-muted); flex: none; }
 #details dd { margin: 0; font-family: var(--mono); text-align: right; overflow-wrap: anywhere;
   max-height: 110px; overflow-y: auto; }
-.keys { display: grid; grid-template-columns: repeat(6, 1fr); gap: 7px; margin-top: 14px; }
+.keys { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 7px; margin-top: 14px; }
 .keys button {
   height: 40px; border: 0; border-radius: 7px; font: 16px/1 var(--mono); cursor: pointer;
   background: var(--fn); color: #f3f6f7; padding: 0; touch-action: manipulation;
@@ -75,6 +75,7 @@ h2 { font-size: 16px; margin: 0; }
   main { grid-template-columns: minmax(0, 1fr); }
   .calc { padding: 12px; }
   #main { font-size: 23px; }
+  .keys button { font-size: 14px; }
 }
 </style>
 </head>
@@ -132,7 +133,7 @@ def need_int(x, name):
 
 def check(x):
     """너무 큰 값, 무한대, NaN을 걸러 낸다."""
-    if isinstance(x, Wheel):
+    if isinstance(x, (Wheel, InBase)):
         return x
     if isinstance(x, Fraction):
         if max(x.numerator.bit_length(), x.denominator.bit_length()) > MAX_BITS:
@@ -333,7 +334,48 @@ def lcm(*args):
 def modulo(a, b):
     if b == 0:
         raise CalcError("0으로 나눌 수 없습니다")
-    return a % b
+    return a % abs(b)  # 나머지는 항상 0 이상 |b| 미만: a = b * moq(a, b) + mod(a, b)
+
+
+def quotient(b, a):
+    """b를 a로 나눈 정수 몫. a > 0이면 내림, a < 0이면 올림 (나머지 b - a*몫은 항상 0 이상 |a| 미만)."""
+    q = divide(b, a)
+    return Fraction(math.floor(q) if a > 0 else math.ceil(q))
+
+
+def day_number(y, m, d):
+    """그레고리력 y년 m월 d일의 날짜 번호 (1년 1월 1일 = 1)."""
+    y, m, d = (need_int(x, "nDay") for x in (y, m, d))
+    if not 1 <= m <= 12:
+        raise CalcError("nDay의 월은 1부터 12까지입니다")
+    leap = y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+    last = (31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)[m - 1]
+    if not 1 <= d <= last:
+        raise CalcError(f"{y}년 {m}월의 일은 1부터 {last}까지입니다")
+    if m <= 2:  # 1월, 2월은 전년도 13월, 14월
+        y, m = y - 1, m + 12
+    # 파이썬의 //는 음수에서도 내림한 몫을 준다 (3~12월은 153m - 1987이 음수)
+    return Fraction(365 * y + y // 4 - y // 100 + y // 400 + (153 * m - 1987) // 5 + d)
+
+
+class InBase:
+    """base(x, b)의 결과: 값은 x 그대로이고 b진법으로 출력한다."""
+    ERROR = "base는 식의 맨 바깥에만 쓸 수 있습니다. 예: base(1+2, 3)"
+
+    def __init__(self, value, base):
+        self.value, self.base = value, base
+
+    def __neg__(self):
+        raise CalcError(self.ERROR)
+
+
+def in_base(x, b):
+    b = need_int(b, "base의 진법")
+    if not 2 <= b <= 36:
+        raise CalcError("base의 진법은 2부터 36까지입니다")
+    if isinstance(x, Fraction) and x.numerator.bit_length() - x.denominator.bit_length() > 100_000:
+        raise CalcError("base로 바꾸기에는 수가 너무 큽니다")
+    return InBase(x, b)
 
 
 HALF_TURN = {"DEG": 180, "GRAD": 200}
@@ -404,9 +446,12 @@ FUNCTIONS = {
     "ceil": (lambda x: Fraction(math.ceil(x)), 1, 1),
     "nCr": (combination, 2, 2),
     "nPr": (permutation, 2, 2),
+    "nDay": (day_number, 3, 3),
+    "base": (in_base, 2, 2),
     "gcd": (gcd, 1, 50),
     "lcm": (lcm, 1, 50),
     "mod": (modulo, 2, 2),
+    "moq": (quotient, 2, 2),
 }
 TRIG = ("sin", "cos", "tan")
 INVERSE_TRIG = ("asin", "acos", "atan")
@@ -470,6 +515,8 @@ class Parser:
     def run(self, pos, fn, *args):
         """계산을 실행하고, 오류에 수식 위치를 붙인다."""
         try:
+            if any(isinstance(x, InBase) for x in args):
+                raise CalcError(InBase.ERROR)
             if fn is not calc and any(isinstance(x, Wheel) for x in args):
                 raise CalcError("∞와 ⊥는 사칙연산과 정수 거듭제곱에만 쓸 수 있습니다")
             return check(fn(*args))
@@ -693,8 +740,84 @@ def decimal_text(d, digits):
     return f"{text} × 10{str(exponent).translate(SUPERSCRIPT)}"
 
 
+DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+SUBSCRIPT = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
+BASE_PLACES = 30        # 끝나지 않는 소수에서 보여 줄 소수점 아래 자릿수
+
+
+def int_digits(n, b):
+    out = []
+    while n:
+        n, r = divmod(n, b)
+        out.append(DIGITS[r])
+    return "".join(reversed(out)) or "0"
+
+
+def fraction_digits(r, d, b):
+    """r/d (0 <= r < d)의 b진법 소수 부분을 (숫자들, 순환 시작 위치, 끝까지 구했는지)로."""
+    limit = 10_000 if d.bit_length() <= 2_000 else 1_000
+    out, seen = [], {}
+    while r and r not in seen and len(out) < limit:
+        seen[r] = len(out)
+        q, r = divmod(r * b, d)
+        out.append(DIGITS[q])
+    return "".join(out), seen.get(r) if r else None, r == 0 or r in seen
+
+
+def describe_base(view):
+    x, b = view.value, view.base
+    plain = describe(x)
+    mark = "₍" + str(b).translate(SUBSCRIPT) + "₎"
+    out = {"raw": plain["raw"], "approx": False,
+           "details": [["10진법", ("≈ " if plain["approx"] else "") + plain["main"]]]}
+    sign = "-" if x < 0 else ""
+
+    if isinstance(x, float):  # 근삿값: 믿을 수 있는 유효숫자(10진 14자리 정도)까지만 반올림
+        out["approx"] = True
+        exact = abs(Fraction(x))
+        places = int(14 / math.log10(b))
+        if x:
+            places -= math.floor(math.log(abs(x), b)) + 1
+        if places > 1_000:
+            raise CalcError("base로 바꾸기에는 수가 너무 작습니다")
+        scale = Fraction(b) ** places
+        x = round(exact * scale) / scale
+    whole, r = divmod(abs(x.numerator), x.denominator)
+    head = int_digits(whole, b)
+    if len(head) > 60:
+        if not out["approx"]:
+            out["details"].append([f"정수 부분 전체 ({len(head):,}자리)", sign + head])
+        out["main"] = f"{sign}{head[:BASE_PLACES]}… {mark}"
+        return out
+    if r == 0:
+        out["main"] = f"{sign}{head} {mark}"
+        return out
+
+    tail, start, complete = fraction_digits(r, x.denominator, b)
+    zeros = len(tail) - len(tail.lstrip("0"))
+    if complete and start is None and len(tail) <= max(60, zeros + BASE_PLACES):
+        out["main"] = f"{sign}{head}.{tail} {mark}"
+        return out
+    if zeros == len(tail):
+        raise CalcError("base로 바꾸기에는 수가 너무 작습니다")
+    shown = zeros + BASE_PLACES
+    pre, cycle = (tail[:start], tail[start:]) if start is not None else (tail, "")
+    while cycle and len(tail) < shown:
+        tail += cycle
+    out["main"] = f"{sign}{head}.{tail[:shown]}… {mark}"
+    if cycle:
+        if len(pre + cycle) <= 60:
+            out["details"].append(["순환소수", f"{sign}{head}.{pre}({cycle})"])
+        out["details"].append(["순환마디 길이", f"{len(cycle):,}자리"])
+    elif complete:
+        out["details"].append(["소수 부분 전체", f"{len(tail):,}자리: {tail}"])
+    return out
+
+
 def describe(x):
     """계산 결과를 화면에 보낼 형태로 바꾼다."""
+    if isinstance(x, InBase):
+        return describe_base(x)
     out = {"approx": False, "details": []}
     if isinstance(x, Wheel):
         out["raw"] = out["main"] = x.symbol
@@ -784,7 +907,10 @@ def calculate_json(text):
     <h1>공학용 계산기</h1>
     <p>키보드로도 입력할 수 있습니다. <code>Enter</code>는 계산, <code>Esc</code>는 전체 지우기입니다.<br>
     <code>log(x)</code>는 상용로그, <code>log(2,8)</code>은 밑이 2인 로그, <code>root(3,8)</code>은 세제곱근입니다.<br>
-    <b>휠 이론</b>을 켜면 0으로 나눌 수 있습니다. <code>1/0</code>은 ∞, <code>0/0</code>은 ⊥입니다.</p>
+    <b>휠 이론</b>을 켜면 0으로 나눌 수 있습니다. <code>1/0</code>은 ∞, <code>0/0</code>은 ⊥입니다.<br>
+    <code>nDay(2026,12,29)</code>는 1년 1월 1일을 1로 센 날짜 번호입니다.<br>
+    <code>base(12.34567,3)</code>은 12.34567을 3진법으로 나타냅니다. (2~36진법)<br>
+    <code>moq(8,3)</code>은 8을 3으로 나눈 몫, <code>mod(8,3)</code>은 나머지입니다.</p>
     <div class="head"><h2>계산 기록</h2><button id="clear" type="button">비우기</button></div>
     <div id="empty">계산한 식이 여기에 쌓입니다. 누르면 다시 불러옵니다.</div>
     <ul id="history"></ul>
@@ -804,7 +930,7 @@ const KEYS = [
   ["ln","ln(","","eˣ","e^("], ["log","log(","","10ˣ","10^("], ["√","√(","","∛","cbrt("],
   ["sinh","sinh(","","sinh⁻¹","asinh("], ["cosh","cosh(","","cosh⁻¹","acosh("], ["tanh","tanh(","","tanh⁻¹","atanh("],
   ["x²","^2","","x³","^3"], ["xʸ","^","","ʸ√x","root("], ["x⁻¹","^(-1)"],
-  ["nCr","nCr("], ["nPr","nPr("], ["gcd","gcd("], ["lcm","lcm("], ["mod","mod("], ["⌊x⌋","floor(","","⌈x⌉","ceil("],
+  ["nCr","nCr(","","base","base("], ["nPr","nPr(","","nDay","nDay("], ["gcd","gcd("], ["lcm","lcm("], ["mod","mod(","","moq","moq("], ["⌊x⌋","floor(","","⌈x⌉","ceil("],
   ["(","("], [")",")"], [",",","], ["n!","!"], ["%","%"], ["|x|","abs("],
   ["π","π"], ["7","7","num"], ["8","8","num"], ["9","9","num"], ["÷","÷","op"], ["MC","@mc"],
   ["e","e"], ["4","4","num"], ["5","5","num"], ["6","6","num"], ["×","×","op"], ["MR","M"],
@@ -868,13 +994,13 @@ function press(key) {
     return expr.setRangeText("", s, e, "end");
   }
   insert(key);
-  if (second) { second = false; paint(); }
 }
 
 function show(r) {
   $("main").removeAttribute("style");
   $("main").className = r.error ? "error" : "";
   $("main").textContent = r.error || (r.approx ? "≈ " : "") + r.main;
+  if (!r.error && r.main.length > 26) $("main").style.fontSize = "20px";
   $("details").replaceChildren(...(r.details || []).map(([name, value]) => {
     const row = document.createElement("div");
     const dt = document.createElement("dt"), dd = document.createElement("dd");
@@ -887,7 +1013,8 @@ function show(r) {
 const PYODIDE = "https://cdn.jsdelivr.net/npm/pyodide@314.0.8/";
 const waiting = new Map();
 let nextId = 0, failed = false;
-const worker = new Worker(URL.createObjectURL(new Blob([`
+// data: 주소를 쓰면 파일을 더블클릭해 열어도(file://) 작업자를 만들 수 있다.
+const worker = new Worker("data:text/javascript;charset=utf-8," + encodeURIComponent(`
   const ready = (async () => {
     const { loadPyodide } = await import("${PYODIDE}pyodide.mjs");
     return loadPyodide({ indexURL: "${PYODIDE}" });
@@ -905,7 +1032,7 @@ const worker = new Worker(URL.createObjectURL(new Blob([`
       postMessage({ id: data.id, failed: !!data.source, error: String(err) });
     }
   };
-`], { type: "text/javascript" })), { type: "module" });
+`), { type: "module" });
 const FAIL = "파이썬을 불러오지 못했습니다. 인터넷 연결을 확인하고 새로 고침하세요.";
 function fail() {
   failed = true; show({ error: FAIL });
@@ -913,7 +1040,7 @@ function fail() {
 }
 worker.onerror = fail;
 worker.onmessage = ({ data }) => {
-  if (data.failed) return fail();
+  if (data.failed) { console.error(data.error); return fail(); }
   if (data.ready) { if (!waiting.size && !expr.value) show({ main: "0" }); return; }
   waiting.get(data.id)(data.error ? { error: "계산하지 못했습니다" } : JSON.parse(data.result));
   waiting.delete(data.id);
