@@ -36,6 +36,12 @@ main {
 .out { border-top: 1px solid var(--lcd-line); margin-top: 8px; padding-top: 8px; min-height: 142px; }
 #main { font: 600 30px/1.3 var(--mono); text-align: right; overflow-wrap: anywhere; }
 #main.error { font-size: 18px; line-height: 1.5; font-family: inherit; color: #9c2413; }
+math { font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", math, serif; font-weight: 400; }
+#main:has(math) { overflow-x: auto; overflow-y: hidden; overflow-wrap: normal; padding: 4px 0; }
+#details math { font-size: 17px; }
+#details dd:has(math) { padding: 2px 0 8px; max-height: none; overflow-wrap: normal; }
+#history strong math { font-size: 21px; }
+#history strong { display: block; overflow-x: auto; overflow-y: hidden; }
 #details { margin: 6px 0 0; font-size: 14px; }
 #details div { display: flex; gap: 12px; justify-content: space-between; }
 #details dt { color: var(--lcd-muted); flex: none; }
@@ -1099,42 +1105,23 @@ def s_value(n, x):
     return total
 
 
-def s_text(n):
-    """계산기에 다시 입력할 수 있는 꼴의 문자열."""
-    if isinstance(n, Fraction):
-        return str(n)
-    if n[0] == "s":
-        return n[1]
-    if n[0] == "f":
-        return f"{n[1]}({s_text(n[2])})"
-    if n[0] == "+":
-        def order(t):  # 다항식 항은 차수가 큰 것부터, 나머지는 그 뒤에
-            _, f = split_mul(t)
-            degree = f.get(X, 0) if all(b == X or not has_x(b) for b in f) else None
-            if isinstance(degree, (int, Fraction)) and not any(has_x(e) for e in f.values()):
-                return (0, -degree, "")
-            return (0, -0.5, s_text(t))
-        terms = sorted(n[1], key=order)
-        texts = [s_text(t) for t in terms]
-        if texts[0].startswith("-"):  # 가능하면 양수인 항으로 시작
-            texts.reverse()
-            first = next((i for i, t in enumerate(texts) if not t.startswith("-")), 0)
-            texts.insert(0, texts.pop(first))
-        return texts[0] + "".join(t if t.startswith("-") else "+" + t for t in texts[1:])
+def ordered_terms(n):
+    """합의 항을 보기 좋은 순서로: 차수가 큰 것부터, 가능하면 양수인 항이 맨 앞."""
+    def order(t):
+        _, f = split_mul(t)
+        if all((b == X or not has_x(b)) and not has_x(e) for b, e in f.items()):
+            return (-f[X] if isinstance(f.get(X, 0), Fraction) else 0, "") if X in f else (0, "")
+        return (-0.5, s_text(t))
+    terms = sorted(n[1], key=order)
+    if split_mul(terms[0])[0] < 0:
+        terms.reverse()
+        first = next((i for i, t in enumerate(terms) if split_mul(t)[0] > 0), 0)
+        terms.insert(0, terms.pop(first))
+    return terms
 
-    def bare(b):  # 괄호 없이 거듭제곱이나 √를 붙일 수 있는 식
-        return b >= 0 and b.denominator == 1 if isinstance(b, Fraction) else b[0] in "sf"
 
-    def factor(b, e):
-        text = s_text(b)
-        if e == 1:
-            return text if bare(b) else f"({text})"
-        base = text if bare(b) else f"({text})"
-        if e == HALF:
-            return "√" + base
-        small = bare(e) and (isinstance(e, Fraction) or e[0] == "s")
-        return f"{base}^{s_text(e)}" if small else f"{base}^({s_text(e)})"
-
+def ordered_factors(n):
+    """곱을 (분자 인수들, 분모 인수들)로. 상수, x, 지수식, 함수, 괄호 순서."""
     def rank(item):
         b, e = item
         if not has_x(b) and not has_x(e):
@@ -1144,6 +1131,40 @@ def s_text(n):
         if has_x(e):
             return (2, repr(item))
         return (3 if b[0] == "f" else 4, repr(item))
+    top, bottom = [], []
+    for b, e in sorted(n[2], key=rank):
+        if isinstance(e, Fraction) and e < 0:
+            bottom.append((b, -e))
+        else:
+            top.append((b, e))
+    return top, bottom
+
+
+def is_bare(b):
+    """괄호 없이 거듭제곱이나 √를 붙일 수 있는 식인지."""
+    return b >= 0 and b.denominator == 1 if isinstance(b, Fraction) else b[0] in "sf"
+
+
+def s_text(n):
+    """계산기에 다시 입력할 수 있는 꼴의 문자열."""
+    if isinstance(n, Fraction):
+        return str(n)
+    if n[0] == "s":
+        return n[1]
+    if n[0] == "f":
+        return f"{n[1]}({s_text(n[2])})"
+    if n[0] == "+":
+        first, *rest = map(s_text, ordered_terms(n))
+        return first + "".join(t if t.startswith("-") else "+" + t for t in rest)
+
+    def factor(b, e):
+        base = s_text(b) if is_bare(b) else f"({s_text(b)})"
+        if e == 1:
+            return base
+        if e == HALF:
+            return "√" + base
+        small = is_bare(e) and (isinstance(e, Fraction) or e[0] == "s")
+        return f"{base}^{s_text(e)}" if small else f"{base}^({s_text(e)})"
 
     def join(c, parts):
         if not parts:
@@ -1153,16 +1174,103 @@ def s_text(n):
             return text
         return f"{c}·{text}" if text[0].isdigit() else f"{c}{text}"
 
-    c, factors = n[1], sorted(n[2], key=rank)
-    negative = [isinstance(e, Fraction) and e < 0 for _, e in factors]
-    top = [factor(b, e) for (b, e), neg in zip(factors, negative) if not neg]
-    bottom = [factor(b, -e) for (b, e), neg in zip(factors, negative) if neg]
+    c = n[1]
+    top, bottom = ([factor(*f) for f in part] for part in ordered_factors(n))
     text = join(abs(c.numerator), top)
     if bottom or c.denominator > 1:
         below = join(c.denominator, bottom)
         single = len(bottom) + (c.denominator > 1) == 1
         text += "/" + (below if single else f"({below})")
     return ("-" if c < 0 else "") + text
+
+
+def row(*parts):
+    return "<mrow>" + "".join(parts) + "</mrow>"
+
+
+def parens(inner, left="(", right=")"):
+    tall = "true" if "<mfrac" in inner else "false"  # 분수가 들어 있을 때만 괄호를 키움
+    style = f'stretchy="{tall}" lspace="0" rspace="0"'
+    return row(f'<mo form="prefix" {style}>{left}</mo>', inner, f'<mo form="postfix" {style}>{right}</mo>')
+
+
+def s_math(n):
+    """교과서처럼 보이는 수식(MathML)."""
+    if isinstance(n, Fraction):
+        size = f"<mn>{abs(n.numerator)}</mn>"
+        if n.denominator > 1:
+            size = f"<mfrac>{size}<mn>{n.denominator}</mn></mfrac>"
+        return row("<mo>−</mo>", size) if n < 0 else size
+    if n[0] == "s":
+        return f"<mi>{n[1]}</mi>"
+    if n[0] == "f":
+        return function_math(n)
+    if n[0] == "+":
+        out = []
+        for i, t in enumerate(ordered_terms(n)):
+            c, f = split_mul(t)
+            if i:
+                out.append("<mo>−</mo>" if c < 0 else "<mo>+</mo>")
+                t = make_mul(abs(c), f)
+            out.append(s_math(t))
+        return row(*out)
+
+    c = n[1]
+    top, bottom = ordered_factors(n)
+    text = product_math(abs(c.numerator), top)
+    if bottom or c.denominator > 1:
+        text = f"<mfrac>{text}{product_math(c.denominator, bottom)}</mfrac>"
+    return row("<mo>−</mo>", text) if c < 0 else text
+
+
+def function_math(n, exponent=None):
+    name, inner = n[1], s_math(n[2])
+    if name == "abs":
+        return parens(inner, "|", "|")
+    head = f"<mi>{name}</mi>"
+    if name in INVERSE_TRIG or name in ("asinh", "acosh", "atanh"):
+        head = f"<msup><mi>{name[1:]}</mi><mrow><mo>−</mo><mn>1</mn></mrow></msup>"
+    elif exponent is not None:  # sin²(x)
+        head = f"<msup>{head}<mn>{exponent}</mn></msup>"
+    return row(head, "<mo>&#x2061;</mo>", parens(inner))
+
+
+def product_math(c, factors):
+    if not factors:
+        return f"<mn>{c}</mn>"
+    out = [] if c == 1 else [f"<mn>{c}</mn>"]
+    alone = c == 1 and len(factors) == 1
+    for b, e in factors:
+        if out and isinstance(b, Fraction) and e != HALF:
+            out.append("<mo>·</mo>")
+        elif out and not isinstance(b, Fraction) and b[0] == "f":
+            out.append('<mspace width="0.17em"/>')
+        out.append(power_math(b, e, alone))
+    return row(*out)
+
+
+def power_math(b, e, alone):
+    base = s_math(b)
+    if e == 1:
+        return base if alone or is_bare(b) else parens(base)
+    if e == HALF:
+        return f"<msqrt>{base}</msqrt>"
+    if isinstance(e, Fraction) and e.numerator == 1:
+        return f"<mroot>{base}<mn>{e.denominator}</mn></mroot>"
+    if not isinstance(b, Fraction) and b[0] == "f" and b[1] in TRIG + ("sinh", "cosh", "tanh") \
+            and isinstance(e, Fraction) and e.denominator == 1:
+        return function_math(b, e)
+    if not is_bare(b) or not isinstance(b, Fraction) and b[0] == "f" and b[1] != "abs":
+        base = parens(base)
+    if isinstance(e, Fraction) and e.denominator > 1:
+        power_text = row(f"<mn>{e.numerator}</mn>", "<mo>/</mo>", f"<mn>{e.denominator}</mn>")
+    else:
+        power_text = s_math(e)
+    return f"<msup>{base}{power_text}</msup>"
+
+
+def math_element(*parts):
+    return '<math display="inline" displaystyle="true">' + row(*parts) + "</math>"
 
 
 class Derivative(View):
@@ -1513,6 +1621,32 @@ def cfrac_text(terms, more=False):
     return f"[{text}]"
 
 
+STAIRS = 7              # 계단 모양 분수로 보여 줄 항의 최대 개수
+
+
+def staircase(terms, more=False, value=None):
+    """연분수를 계단 모양 분수로: 출력 칸 하나 [이름, 한 줄 식, 수식]. 보여 줄 수 없으면 빈 목록."""
+    if len(terms) > STAIRS:
+        terms, more = terms[:STAIRS - 1], True
+    if len(terms) < 2 or any(abs(t) >= 10 ** 12 for t in terms):
+        return []
+    text, math_text = ("…", "<mo>⋱</mo>") if more else (None, None)
+    for t in reversed(terms):
+        number = s_math(Fraction(t))
+        if text is None:
+            text, math_text = str(t), number
+        else:
+            text = f"{t}+1/({text})" if "+" in text or text[0] in "-…" else f"{t}+1/{text}"
+            if math_text == "<mo>⋱</mo>":
+                text, math_text = f"{t}+…", row(number, "<mo>+</mo>", math_text)
+            else:
+                math_text = row(number, "<mo>+</mo>",
+                                f'<mfrac><mn>1</mn><mrow displaystyle="true">{math_text}</mrow></mfrac>')
+    if value is not None and max(abs(value.numerator), value.denominator) < 10 ** 9:
+        math_text = s_math(value) + "<mo>=</mo>" + math_text
+    return [["계단 분수", text, math_element(math_text)]]
+
+
 def convergents(terms, count):
     out = []
     h0, h, k0, k = 1, terms[0], 0, 1
@@ -1570,6 +1704,8 @@ def describe_cfrac(view):
             out["main"] = cfrac_text(known)
         if x.denominator > 1:
             out["details"].append(["분수", f"{x.numerator}/{x.denominator}"])
+    exact = x if isinstance(x, Fraction) else None
+    out["details"] = staircase(known, not ended, exact) + out["details"]
     out["details"].append(decimal)
     shown = convergents(known, CONVERGENTS)
     if len(known) > 1:
@@ -1588,13 +1724,18 @@ def describe(x):
     if isinstance(x, AsCFrac):
         return describe_cfrac(x)
     if isinstance(x, Derivative):
-        out = {"raw": None, "approx": False, "main": s_text(x.result),
-               "details": [["함수", "f(x) = " + s_text(x.function)]]}
+        function = s_text(x.function)
+        out = {"raw": None, "approx": False, "main": s_text(x.result), "details": [["함수", "f(x) = " + function]]}
         if len(out["main"]) > 5_000:
             raise CalcError("미분한 식이 너무 복잡합니다")
         if isinstance(x.result, Fraction):
             out["raw"] = describe(x.result)["raw"]
-        if any(name + "(" in out["main"] + out["details"][0][1] for name in TRIG + INVERSE_TRIG):
+        if len(function) <= 500:
+            out["details"][0].append(math_element(row("<mi>f</mi>", parens("<mi>x</mi>")), "<mo>=</mo>", s_math(x.function)))
+        if len(out["main"]) <= 500:  # 너무 긴 식은 줄바꿈이 되는 글자로 보여 준다
+            out["math"] = math_element(s_math(x.result))
+            out["details"].append(["한 줄 식", out["main"]])
+        if any(name + "(" in out["main"] + function for name in TRIG + INVERSE_TRIG):
             out["details"].append(["각도", "라디안 기준"])
         return out
     if isinstance(x, FromCFrac):
@@ -1603,6 +1744,7 @@ def describe(x):
             out["details"][0] = ["소수", ("≈ " if out["approx"] else "") + out["main"]]
             out["main"], out["approx"] = f"{x.numerator}/{x.denominator}", False
         out["details"].insert(0, ["연분수", cfrac_text(x.terms)])
+        out["details"][:0] = staircase(x.terms, value=Fraction(x))
         return out
     out = {"approx": False, "details": []}
     if isinstance(x, Wheel):
@@ -1795,17 +1937,36 @@ function press(key) {
   insert(key);
 }
 
+function fill(element, text, math) { // math: 파이썬이 만든 수식(MathML)
+  if (math) { element.innerHTML = math; element.firstChild.setAttribute("aria-label", text); }
+  else element.textContent = text;
+}
+
 function show(r) {
   $("main").removeAttribute("style");
   $("main").className = r.error ? "error" : "";
-  $("main").textContent = r.error || (r.approx ? "≈ " : "") + r.main;
-  if (!r.error && r.main.length > 26) $("main").style.fontSize = "20px";
-  $("details").replaceChildren(...(r.details || []).map(([name, value]) => {
+  fill($("main"), r.error || (r.approx ? "≈ " : "") + r.main, r.math);
+  if (r.math) {                      // 긴 수식은 화면 폭에 맞춰 줄임
+    for (let size = 32; size >= 18; size -= 2) {
+      $("main").style.fontSize = size + "px";
+      if ($("main").scrollWidth <= $("main").clientWidth) break;
+    }
+    if ($("main").scrollWidth > $("main").clientWidth) {   // 그래도 넘치면 줄바꿈되는 글자로
+      $("main").textContent = r.main;
+      r = {...r, details: r.details.filter(([name]) => name !== "한 줄 식")};
+    }
+  } else if (!r.error && r.main.length > 26) $("main").style.fontSize = "20px";
+  $("details").replaceChildren(...(r.details || []).map(([name, value, math]) => {
     const row = document.createElement("div");
     const dt = document.createElement("dt"), dd = document.createElement("dd");
-    dt.textContent = name; dd.textContent = value; row.append(dt, dd);
+    dt.textContent = name; fill(dd, value, math); row.append(dt, dd);
     return row;
   }));
+  for (const m of $("details").querySelectorAll("math")) {   // 좁은 화면에서는 수식을 줄임
+    for (let size = 16; size >= 11 && m.parentNode.scrollWidth > m.parentNode.clientWidth; size--) {
+      m.style.fontSize = size + "px";
+    }
+  }
 }
 
 function used(text) {                // 식에 나오는 Ans, M만 보냄 (아주 큰 수일 수 있음)
@@ -1908,7 +2069,7 @@ function remember(text, r) {
   $("empty").hidden = true;
   const li = document.createElement("li"), b = document.createElement("button");
   const s = document.createElement("span"), v = document.createElement("strong");
-  b.type = "button"; s.textContent = text; v.textContent = (r.approx ? "≈ " : "= ") + r.main;
+  b.type = "button"; s.textContent = text; fill(v, (r.approx ? "≈ " : "= ") + r.main, r.math);
   b.append(s, v); li.append(b);
   b.addEventListener("click", () => {
     seq++; expr.value = text; fresh = false; expr.focus();
