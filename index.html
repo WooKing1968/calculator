@@ -503,6 +503,32 @@ def in_base(x, b):
     return InBase(x, b)
 
 
+class Congruence(Fraction):
+    """invmod의 결과: 보통 정수처럼 계산되고, 출력할 때 합동식으로 보여 준다."""
+
+
+def solve_congruence(*args):
+    """invmod(a, m)은 ax ≡ 1 (mod m), invmod(a, b, m)은 ax ≡ b (mod m)의 해."""
+    numbers = [need_int(x, "invmod") for x in args]
+    a, b, m = numbers if len(numbers) == 3 else (numbers[0], 1, numbers[1])
+    if m < 1:
+        raise CalcError("invmod의 마지막 값 m은 양의 정수여야 합니다")
+    if m.bit_length() > 20_000:
+        raise CalcError("invmod의 m이 너무 큽니다")
+    g = math.gcd(a % m, m)
+    if b % g:
+        what = "역원" if len(numbers) == 2 else "해"
+        if max(abs(a), abs(b), m) >= 10 ** 15:
+            raise CalcError("역원이 없습니다" if what == "역원" else "해가 없습니다")
+        if what == "역원":
+            raise CalcError(f"역원이 없습니다. gcd({a}, {m}) = {g} ≠ 1")
+        raise CalcError(f"해가 없습니다. gcd({a}, {m}) = {g}, {g} ∤ {b}")
+    n = m // g
+    result = Congruence((b % m) // g * pow(a % m // g, -1, n) % n)
+    result.a, result.b, result.m, result.n = a, b, m, n
+    return result
+
+
 HALF_TURN = {"DEG": 180, "GRAD": 200}
 
 
@@ -578,6 +604,7 @@ FUNCTIONS = {
     "lcm": (lcm, 1, 50),
     "mod": (modulo, 2, 2),
     "moq": (quotient, 2, 2),
+    "invmod": (solve_congruence, 2, 3),
 }
 TRIG = ("sin", "cos", "tan")
 INVERSE_TRIG = ("asin", "acos", "atan")
@@ -1738,6 +1765,18 @@ def describe(x):
         if any(name + "(" in out["main"] + function for name in TRIG + INVERSE_TRIG):
             out["details"].append(["각도", "라디안 기준"])
         return out
+    if isinstance(x, Congruence):
+        k, a, b, m, n = x.numerator, x.a, x.b, x.m, x.n
+        out = {"raw": describe(Fraction(x))["raw"], "approx": False, "statement": True,
+               "main": f"x ≡ {k} (mod {n})", "details": []}
+        if max(abs(a), abs(b), m) < 10 ** 15:
+            wrap = lambda v: f"({v})" if v < 0 else str(v)
+            tail = f"- {-b}" if b < 0 else f"+ {b}"
+            out["details"].append(["푼 식", f"{a}x ≡ {b} (mod {m})"])
+            if 1 < m // n <= 12:
+                out["details"].append([f"mod {m}의 해", ", ".join(str(k + i * n) for i in range(m // n))])
+            out["details"].append(["검산", f"{wrap(a)}×{k} = {a * k} = {m}×{wrap((a * k - b) // m)} {tail}"])
+        return out
     if isinstance(x, FromCFrac):
         out = describe(Fraction(x))
         if x.denominator > 1:
@@ -1850,6 +1889,7 @@ def calculate_json(text):
     <code>nDay(2026,12,29)</code>는 1년 1월 1일을 1로 센 날짜 번호입니다.<br>
     <code>base(12.34567,3)</code>은 12.34567을 3진법으로 나타냅니다. (2~36진법)<br>
     <code>moq(8,3)</code>은 8을 3으로 나눈 몫, <code>mod(8,3)</code>은 나머지입니다.<br>
+    <code>invmod(3,7)</code>은 3x ≡ 1 (mod 7)을, <code>invmod(3,4,7)</code>은 3x ≡ 4 (mod 7)을 풉니다.<br>
     <code>cfrac(415/93)</code>은 연분수로 바꾸고, <code>cfrac(4,2,6,7)</code>은 연분수를 계산합니다.<br>
     <code>diff(x^3)</code>은 x에 대해 미분하고, <code>diff(x^3,2)</code>는 x=2에서의 미분계수를 구합니다.</p>
     <div class="head"><h2>계산 기록</h2><button id="clear" type="button">비우기</button></div>
@@ -1870,7 +1910,7 @@ const KEYS = [
   ["sin","sin(","","sin⁻¹","asin("], ["cos","cos(","","cos⁻¹","acos("], ["tan","tan(","","tan⁻¹","atan("],
   ["ln","ln(","","eˣ","e^("], ["log","log(","","10ˣ","10^("], ["√","√(","","∛","cbrt("],
   ["sinh","sinh(","","sinh⁻¹","asinh("], ["cosh","cosh(","","cosh⁻¹","acosh("], ["tanh","tanh(","","tanh⁻¹","atanh("],
-  ["x²","^2","","x³","^3"], ["xʸ","^","","ʸ√x","root("], ["x⁻¹","^(-1)"],
+  ["x²","^2","","x³","^3"], ["xʸ","^","","ʸ√x","root("], ["x⁻¹","^(-1)","","mod⁻¹","invmod("],
   ["nCr","nCr(","","base","base("], ["nPr","nPr(","","nDay","nDay("], ["gcd","gcd(","","cfrac","cfrac("], ["lcm","lcm(","","diff","diff("], ["mod","mod(","","moq","moq("], ["⌊x⌋","floor(","","⌈x⌉","ceil("],
   ["(","("], [")",")"], [",",","], ["n!","!"], ["%","%"], ["|x|","abs("],
   ["π","π"], ["7","7","num"], ["8","8","num"], ["9","9","num"], ["÷","÷","op"], ["MC","@mc"],
@@ -2069,7 +2109,7 @@ function remember(text, r) {
   $("empty").hidden = true;
   const li = document.createElement("li"), b = document.createElement("button");
   const s = document.createElement("span"), v = document.createElement("strong");
-  b.type = "button"; s.textContent = text; fill(v, (r.approx ? "≈ " : "= ") + r.main, r.math);
+  b.type = "button"; s.textContent = text; fill(v, (r.statement ? "" : r.approx ? "≈ " : "= ") + r.main, r.math);
   b.append(s, v); li.append(b);
   b.addEventListener("click", () => {
     seq++; expr.value = text; fresh = false; expr.focus();
