@@ -93,7 +93,7 @@ if hasattr(sys, "set_int_max_str_digits"):
     sys.set_int_max_str_digits(0)  # 큰 정수도 끝까지 출력 (크기는 MAX_BITS로 제한)
 
 MAX_BITS = 1_100_000    # 정확값으로 다루는 정수의 최대 크기 (약 33만 자리)
-MAX_FACTORIAL = 5_000
+MAX_FACTORIAL = 70_000
 MAX_LENGTH = 1_000      # 수식의 최대 글자 수
 
 
@@ -301,6 +301,9 @@ def combination(n, r):
         raise CalcError("nCr에는 0 이상의 정수를 넣어야 합니다")
     if n > 100_000 and min(r, n - r) > 1_000:
         raise CalcError("nCr의 값이 너무 큽니다")
+    k = min(r, n - r)
+    if k > 0 and (n.bit_length() - 1 - k.bit_length()) * k > MAX_BITS:  # nCr >= (n/k)^k
+        raise CalcError("결과가 너무 큽니다")
     return Fraction(math.comb(n, r))
 
 
@@ -310,6 +313,8 @@ def permutation(n, r):
         raise CalcError("nPr에는 0 이상의 정수를 넣어야 합니다")
     if r <= n and r > MAX_FACTORIAL:
         raise CalcError("nPr의 값이 너무 큽니다")
+    if r <= n and ((n - r + 1).bit_length() - 1) * r > MAX_BITS:  # nPr >= (n-r+1)^r
+        raise CalcError("결과가 너무 큽니다")
     return Fraction(math.perm(n, r))
 
 
