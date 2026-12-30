@@ -92,7 +92,8 @@ from fractions import Fraction
 if hasattr(sys, "set_int_max_str_digits"):
     sys.set_int_max_str_digits(0)  # 큰 정수도 끝까지 출력 (크기는 MAX_BITS로 제한)
 
-MAX_BITS = 1_100_000    # 정확값으로 다루는 정수의 최대 크기 (약 33만 자리)
+MAX_BITS = 1_100_000    # 분수의 분자·분모, 나눗셈에 쓰는 수의 최대 크기 (약 33만 자리)
+MAX_INT_BITS = 33_300_000  # 정수의 최대 크기 (약 1천만 자리)
 MAX_FACTORIAL = 70_000
 MAX_LENGTH = 1_000      # 수식의 최대 글자 수
 
@@ -133,10 +134,11 @@ def need_int(x, name):
 
 def check(x):
     """너무 큰 값, 무한대, NaN을 걸러 낸다."""
-    if isinstance(x, (Wheel, View)):
+    if isinstance(x, (Wheel, View, tuple)):
         return x
     if isinstance(x, Fraction):
-        if max(x.numerator.bit_length(), x.denominator.bit_length()) > MAX_BITS:
+        limit = MAX_INT_BITS if x.denominator == 1 else MAX_BITS
+        if max(x.numerator.bit_length(), x.denominator.bit_length()) > limit:
             raise CalcError("결과가 너무 큽니다")
         return x
     if math.isnan(x) or math.isinf(x):
@@ -144,9 +146,20 @@ def check(x):
     return x
 
 
+def size(x):
+    return max(x.numerator.bit_length(), x.denominator.bit_length()) if isinstance(x, Fraction) else 0
+
+
+def check_division(a, b):
+    """아주 큰 수끼리의 나눗셈과 약분은 몇 분씩 걸리므로 막는다."""
+    if min(size(a), size(b)) > MAX_BITS:
+        raise CalcError("약 33만 자리가 넘는 수끼리는 나눌 수 없습니다")
+
+
 def divide(a, b):
     if b == 0:
         raise CalcError("0으로 나눌 수 없습니다")
+    check_division(a, b)
     return a / b
 
 
@@ -191,12 +204,16 @@ def calc(op, a, b, wheel):
         return power(a, b)
     if op == "/":
         return divide(a, b)
-    return a + b if op == "+" else a - b if op == "-" else a * b
+    if op == "*":
+        if is_int(a) and is_int(b) and size(a) + size(b) > MAX_INT_BITS + 1:
+            raise CalcError("결과가 너무 큽니다")
+        return a * b
+    return a + b if op == "+" else a - b
 
 
 def int_root(n, k):
     """n >= 0의 k제곱근의 정수 부분."""
-    if n < 2:
+    if n < 2 or k == 1:
         return n
     if k == 2:
         return math.isqrt(n)
@@ -222,10 +239,11 @@ def power(a, b):
             raise CalcError("음수의 짝수 제곱근은 실수가 아닙니다")
         sign = -1 if a < 0 and p % 2 else 1
         n, d = abs(a.numerator), a.denominator
-        if q <= 64:  # 근이 유리수로 딱 떨어지면 정확하게 계산
+        if q == 1 or q <= 64 and size(a) <= MAX_BITS:  # 근이 유리수로 딱 떨어지면 정확하게 계산
             rn, rd = int_root(n, q), int_root(d, q)
             if rn ** q == n and rd ** q == d:
-                if (max(rn, rd).bit_length() - 1) * abs(p) > MAX_BITS:
+                limit = MAX_INT_BITS if (rd if p > 0 else rn) == 1 else MAX_BITS
+                if (max(rn, rd).bit_length() - 1) * abs(p) > limit:
                     raise CalcError("결과가 너무 큽니다")
                 return sign * Fraction(rn, rd) ** p
         return sign * float(abs(a)) ** float(b)
@@ -321,6 +339,7 @@ def permutation(n, r):
 def gcd(*args):
     result = 0
     for x in args:
+        check_division(Fraction(result), x)
         result = math.gcd(result, need_int(x, "gcd"))
     return Fraction(result)
 
@@ -329,6 +348,7 @@ def lcm(*args):
     result = 1
     for x in args:
         n = need_int(x, "lcm")
+        check_division(Fraction(result), x)
         if n == 0:
             return Fraction(0)
         result = abs(result * n) // math.gcd(result, n)
@@ -339,6 +359,7 @@ def lcm(*args):
 def modulo(a, b):
     if b == 0:
         raise CalcError("0으로 나눌 수 없습니다")
+    check_division(a, b)
     return a % abs(b)  # 나머지는 항상 0 이상 |b| 미만: a = b * moq(a, b) + mod(a, b)
 
 
@@ -560,7 +581,7 @@ CONSTANTS = {"pi": math.pi, "π": math.pi, "e": math.e}
 
 # ─────────────────────────────── 2. 수식 해석기 ──────────────────────────────
 
-NAMES = sorted([*FUNCTIONS, *TRIG, *INVERSE_TRIG, *HYPERBOLIC, *CONSTANTS, *WHEEL, "Ans", "M"],
+NAMES = sorted([*FUNCTIONS, *TRIG, *INVERSE_TRIG, *HYPERBOLIC, *CONSTANTS, *WHEEL, "Ans", "M", "diff", "x"],
                key=len, reverse=True)
 TOKEN = re.compile(
     r"\s*(?:(?P<num>(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:E[+-]?[0-9]+)?)"
@@ -706,6 +727,8 @@ class Parser:
         if kind == "name":
             if text in CONSTANTS:
                 return CONSTANTS[text]
+            if text == "x":
+                raise CalcError("x는 diff 안에서만 쓸 수 있습니다. 예: diff(x^3)", pos)
             if text in WHEEL or text in ("Ans", "M"):
                 value = WHEEL.get(text) or self.variables.get(text, Fraction(0))
                 if isinstance(value, Wheel) and not self.wheel:
@@ -717,9 +740,27 @@ class Parser:
             raise CalcError("수식이 끝나지 않았습니다", pos)
         raise CalcError(f"'{text}' 앞에 값이 필요합니다", pos)
 
+    def differentiate(self, pos):
+        """diff(f)는 도함수, diff(f, a)는 x = a에서의 미분계수."""
+        inner = SymbolParser(self)
+        function = inner.expression()
+        self.i = inner.i
+        result = Parser.run(self, pos, lambda: Derivative(function, derive(function, [20_000])))
+        point = self.expression() if self.accept(",") else None
+        self.close()
+        if point is None:
+            return result
+
+        def at(a):
+            s_value(function, a)  # 함수가 정의되지 않는 점이면 여기서 오류
+            return s_value(result.result, a)
+        return self.run(pos, at, point)
+
     def call(self, name, pos):
         if not self.accept("("):
             raise CalcError(f"{name} 뒤에 괄호가 필요합니다. 예: {name}(…)", self.token[2])
+        if name == "diff":
+            return self.differentiate(pos)
         start = self.i
         args = [self.expression()]
         while self.accept(","):
@@ -780,6 +821,440 @@ class SurdParser(Parser):
         if fn is calc and args[0] == "^" and args[2].denominator == 2 and args[1] > 0:
             return surd_calc("^", surd_sqrt(args[1]), Fraction(args[2].numerator))
         raise NotSurd
+
+
+# ─────────────────────────── 기호 미분 (diff) ───────────────────────────
+#
+# 식의 표현:  Fraction                     유리수
+#             ("s", 이름)                  x, π, e
+#             ("f", 이름, 식)              함수
+#             ("+", (항, ...))             합
+#             ("*", 계수, ((밑, 지수), ...))  곱과 거듭제곱
+
+X, E = ("s", "x"), ("s", "e")
+HALF = Fraction(1, 2)
+SYMBOLIC = ("ln", "abs") + TRIG + INVERSE_TRIG + HYPERBOLIC
+ODD = ("sin", "tan", "asin", "atan", "sinh", "tanh", "asinh", "atanh")
+
+
+def has_x(n):
+    if isinstance(n, Fraction):
+        return False
+    if n[0] == "s":
+        return n == X
+    if n[0] == "f":
+        return has_x(n[2])
+    if n[0] == "+":
+        return any(map(has_x, n[1]))
+    return any(has_x(b) or has_x(e) for b, e in n[2])
+
+
+def split_mul(n):
+    """식을 (계수, {밑: 지수})로."""
+    if isinstance(n, Fraction):
+        return n, {}
+    if n[0] == "*":
+        return n[1], dict(n[2])
+    return Fraction(1), {n: Fraction(1)}
+
+
+def make_mul(c, factors):
+    factors = {b: e for b, e in factors.items() if e != 0}
+    if c == 0:
+        return Fraction(0)
+    if not factors:
+        return c
+    if len(factors) == 1:
+        (b, e), = factors.items()
+        if e == 1 and b[0] == "+":
+            return s_add(*(s_mul(c, t) for t in b[1])) if c != 1 else b
+        if e == 1 and c == 1:
+            return b
+    return ("*", c, tuple(sorted(factors.items(), key=repr)))
+
+
+def s_add(*terms):
+    total = {}
+    for t in terms:
+        for u in t[1] if not isinstance(t, Fraction) and t[0] == "+" else (t,):
+            c, f = split_mul(u)
+            key = tuple(sorted(f.items(), key=repr))
+            total[key] = total.get(key, 0) + c
+    parts = [make_mul(c, dict(k)) for k, c in total.items() if c]
+    if not parts:
+        return Fraction(0)
+    return parts[0] if len(parts) == 1 else ("+", tuple(sorted(parts, key=repr)))
+
+
+def s_mul(*nodes):
+    c, factors = Fraction(1), {}
+    todo = list(nodes)
+    while todo:
+        k, f = split_mul(todo.pop())
+        c = check(c * k)
+        for b, e in f.items():
+            old = factors.pop(b, None)
+            if old is None:
+                factors[b] = e
+                continue
+            k, g = split_mul(s_pow(b, s_add(old, e)))  # 같은 밑끼리 지수를 더함
+            if b in g and len(g) == 1:
+                factors[b], c = g[b], c * k
+            else:
+                todo.append(make_mul(k, g))
+    return make_mul(c, factors)
+
+
+def s_pow(b, e):
+    if e == 0:
+        return Fraction(1)
+    if e == 1 or b == 1:
+        return b
+    if isinstance(b, Fraction) and isinstance(e, Fraction):
+        value = power(b, e)
+        return value if isinstance(value, Fraction) else make_mul(Fraction(1), {b: e})
+    if not isinstance(b, Fraction) and b[0] == "*" and isinstance(e, Fraction):
+        if e.denominator == 1:
+            return s_mul(power(b[1], e), *(s_pow(p, s_mul(q, e)) for p, q in b[2]))
+        if b[1] == 1 and len(b[2]) == 1 and b[2][0][0] == E:
+            return s_pow(E, s_mul(b[2][0][1], e))
+        if b[1] > 0 and b[1] != 1:
+            c = power(b[1], e)
+            if isinstance(c, Fraction):
+                return s_mul(c, s_pow(make_mul(Fraction(1), dict(b[2])), e))
+    return make_mul(Fraction(1), {b: e})
+
+
+def apply_function(name, x):
+    """함수 값 (삼각함수는 라디안)."""
+    if name == "ln":
+        return ln(x)
+    if name == "abs":
+        return abs(x)
+    if name in TRIG:
+        return trig(name, x, "RAD")
+    if name in INVERSE_TRIG:
+        return inverse_trig(name, x, "RAD")
+    return hyperbolic(name, x)
+
+
+def s_fn(name, u):
+    if isinstance(u, Fraction):
+        value = apply_function(name, u)
+        if isinstance(value, Fraction):
+            return value
+        if u == 0:
+            if name in ODD:
+                return Fraction(0)
+            if name == "cosh":
+                return Fraction(1)
+        return ("f", name, u)
+    if name == "ln":
+        if u == E:
+            return Fraction(1)
+        if u[0] == "*" and u[1] == 1 and len(u[2]) == 1 and u[2][0][0] == E:
+            return u[2][0][1]  # ln(e^u) = u
+    return ("f", name, u)
+
+
+def s_expand(n, limit=30):
+    """곱을 전개한다. 항이 너무 많아지면 그대로 둔다."""
+    if isinstance(n, Fraction) or n[0] in "sf":
+        return n
+    if n[0] == "+":
+        return s_add(*(s_expand(t, limit) for t in n[1]))
+    rest, sums = {}, []
+    for b, e in n[2]:
+        if not isinstance(b, Fraction) and b[0] == "+" and isinstance(e, Fraction) and e in (1, 2, 3):
+            sums += [b[1]] * int(e)
+        else:
+            rest[b] = e
+    if math.prod(map(len, sums)) > limit:
+        return n
+    terms = [make_mul(n[1], rest)]
+    for group in sums:
+        terms = [s_mul(a, t) for a in terms for t in group]
+    return s_add(*terms)
+
+
+def s_factor(n):
+    """합에서 모든 항에 공통인 인수를 묶어 낸다."""
+    if isinstance(n, Fraction) or n[0] != "+":
+        return n
+    parts = [split_mul(t) for t in n[1]]
+    content = Fraction(math.gcd(*(c.numerator for c, _ in parts)),
+                       math.lcm(*(c.denominator for c, _ in parts)))
+    common = {}
+    for b in {b for _, f in parts for b in f}:
+        powers = [f.get(b, Fraction(0)) for _, f in parts]
+        if all(isinstance(e, Fraction) for e in powers):
+            common[b] = min(powers)
+        elif all(e == powers[0] for e in powers):
+            common[b] = powers[0]
+    outside = make_mul(content, common)
+    if outside == 1:
+        return n
+    inside = s_add(*(s_mul(t, s_pow(outside, Fraction(-1))) for t in n[1]))
+    c, f = split_mul(outside)
+    if not f:
+        return n
+    f[inside] = Fraction(1)
+    return make_mul(c, f)
+
+
+def derive_function(name, u):
+    """바깥 함수의 도함수에 u를 넣은 식."""
+    one, two = Fraction(1), Fraction(2)
+    square = s_pow(u, two)
+    if name == "ln":
+        return s_pow(u, -one)
+    if name == "abs":
+        return s_mul(u, s_pow(s_fn("abs", u), -one))
+    if name == "sin":
+        return s_fn("cos", u)
+    if name == "cos":
+        return s_mul(-one, s_fn("sin", u))
+    if name == "tan":
+        return s_pow(s_fn("cos", u), -two)
+    if name in ("asin", "acos"):
+        return s_mul(one if name == "asin" else -one, s_pow(s_add(one, s_mul(-one, square)), -HALF))
+    if name == "atan":
+        return s_pow(s_add(square, one), -one)
+    if name == "sinh":
+        return s_fn("cosh", u)
+    if name == "cosh":
+        return s_fn("sinh", u)
+    if name == "tanh":
+        return s_pow(s_fn("cosh", u), -two)
+    if name == "asinh":
+        return s_pow(s_add(square, one), -HALF)
+    if name == "acosh":
+        return s_pow(s_add(square, -one), -HALF)
+    return s_pow(s_add(one, s_mul(-one, square)), -one)  # atanh
+
+
+def derive(n, budget):
+    """식 n을 x로 미분한다. budget은 식이 끝없이 커지는 것을 막는 남은 작업량."""
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise CalcError("미분한 식이 너무 복잡합니다")
+    if not has_x(n):
+        return Fraction(0)
+    if n == X:
+        return Fraction(1)
+    if n[0] == "+":
+        return s_add(*(derive(t, budget) for t in n[1]))
+    if n[0] == "f":
+        return s_mul(derive_function(n[1], n[2]), derive(n[2], budget))
+
+    def one(b, e):  # (b^e)'
+        if not has_x(e):
+            return s_mul(e, s_pow(b, s_add(e, Fraction(-1))), derive(b, budget))
+        if not has_x(b):
+            return s_mul(s_pow(b, e), s_fn("ln", b), derive(e, budget))
+        inner = s_add(s_mul(derive(e, budget), s_fn("ln", b)),
+                      s_mul(e, s_pow(b, Fraction(-1)), derive(b, budget)))
+        return s_mul(s_pow(b, e), inner)
+
+    c, up, down = [n[1]], [], []
+    for b, e in n[2]:
+        if not has_x(b) and not has_x(e):
+            c.append(s_pow(b, e))
+        elif isinstance(e, Fraction) and e < 0:
+            down.append((b, -e))
+        else:
+            up.append((b, e))
+
+    def product(factors):  # 곱의 미분법
+        return s_add(*(s_mul(one(*f), *(s_pow(*g) for j, g in enumerate(factors) if j != i))
+                       for i, f in enumerate(factors)))
+
+    if not down:
+        return s_mul(*c, product(up))
+    if not up:
+        return s_mul(*c, product([(b, -e) for b, e in down]))
+    # 몫의 미분법: (u / g^k)' = (u'g - k u g') / g^(k+1)
+    u, du = s_mul(*(s_pow(*f) for f in up)), product(up)
+    g, k = down[0] if len(down) == 1 else (s_mul(*(s_pow(*f) for f in down)), Fraction(1))
+    top = s_add(s_mul(du, g), s_mul(-k, u, derive(g, budget)))
+    return s_mul(*c, s_factor(s_expand(top)), s_pow(g, -k - 1))
+
+
+def s_value(n, x):
+    """x에 값을 넣어 계산한다."""
+    if isinstance(n, Fraction):
+        return n
+    if n[0] == "s":
+        return x if n == X else CONSTANTS[n[1]]
+    if n[0] == "f":
+        return check(apply_function(n[1], s_value(n[2], x)))
+    if n[0] == "+":
+        total = Fraction(0)
+        for t in n[1]:
+            total = check(total + s_value(t, x))
+        return total
+    total = n[1]
+    for b, e in n[2]:
+        total = check(total * check(power(s_value(b, x), s_value(e, x))))
+    return total
+
+
+def s_text(n):
+    """계산기에 다시 입력할 수 있는 꼴의 문자열."""
+    if isinstance(n, Fraction):
+        return str(n)
+    if n[0] == "s":
+        return n[1]
+    if n[0] == "f":
+        return f"{n[1]}({s_text(n[2])})"
+    if n[0] == "+":
+        def order(t):  # 다항식 항은 차수가 큰 것부터, 나머지는 그 뒤에
+            _, f = split_mul(t)
+            degree = f.get(X, 0) if all(b == X or not has_x(b) for b in f) else None
+            if isinstance(degree, (int, Fraction)) and not any(has_x(e) for e in f.values()):
+                return (0, -degree, "")
+            return (0, -0.5, s_text(t))
+        terms = sorted(n[1], key=order)
+        texts = [s_text(t) for t in terms]
+        if texts[0].startswith("-"):  # 가능하면 양수인 항으로 시작
+            texts.reverse()
+            first = next((i for i, t in enumerate(texts) if not t.startswith("-")), 0)
+            texts.insert(0, texts.pop(first))
+        return texts[0] + "".join(t if t.startswith("-") else "+" + t for t in texts[1:])
+
+    def bare(b):  # 괄호 없이 거듭제곱이나 √를 붙일 수 있는 식
+        return b >= 0 and b.denominator == 1 if isinstance(b, Fraction) else b[0] in "sf"
+
+    def factor(b, e):
+        text = s_text(b)
+        if e == 1:
+            return text if bare(b) else f"({text})"
+        base = text if bare(b) else f"({text})"
+        if e == HALF:
+            return "√" + base
+        small = bare(e) and (isinstance(e, Fraction) or e[0] == "s")
+        return f"{base}^{s_text(e)}" if small else f"{base}^({s_text(e)})"
+
+    def rank(item):
+        b, e = item
+        if not has_x(b) and not has_x(e):
+            return (0, repr(item))
+        if b == X:
+            return (1, "")
+        if has_x(e):
+            return (2, repr(item))
+        return (3 if b[0] == "f" else 4, repr(item))
+
+    def join(c, parts):
+        if not parts:
+            return str(c)
+        text = "·".join(parts)
+        if c == 1:
+            return text
+        return f"{c}·{text}" if text[0].isdigit() else f"{c}{text}"
+
+    c, factors = n[1], sorted(n[2], key=rank)
+    negative = [isinstance(e, Fraction) and e < 0 for _, e in factors]
+    top = [factor(b, e) for (b, e), neg in zip(factors, negative) if not neg]
+    bottom = [factor(b, -e) for (b, e), neg in zip(factors, negative) if neg]
+    text = join(abs(c.numerator), top)
+    if bottom or c.denominator > 1:
+        below = join(c.denominator, bottom)
+        single = len(bottom) + (c.denominator > 1) == 1
+        text += "/" + (below if single else f"({below})")
+    return ("-" if c < 0 else "") + text
+
+
+class Derivative(View):
+    """diff(f)의 결과인 도함수."""
+    ERROR = "도함수는 다른 계산에 넣을 수 없습니다. diff(x^3, 2)처럼 x의 값을 함께 넣으세요"
+
+    def __init__(self, function, result):
+        self.function, self.result = function, result
+
+
+class SymbolParser(Parser):
+    """diff 안의 식을 계산하지 않고 기호로 읽는다."""
+
+    def __init__(self, parent):
+        self.tokens, self.i = parent.tokens, parent.i
+        self.mode, self.variables, self.wheel = "RAD", parent.variables, False
+
+    def run(self, pos, fn, *args):
+        return super().run(pos, self.build, fn, args)
+
+    def build(self, fn, args):
+        if fn is calc:
+            op, a, b = args[:3]
+            if op == "^":
+                if isinstance(a, Fraction) and a <= 0 and has_x(b):
+                    raise CalcError("지수에 x가 있으면 밑은 양수여야 합니다")
+                return s_pow(a, b)
+            if op == "*":
+                return s_mul(a, b)
+            if op == "/":
+                if b == 0:
+                    raise CalcError("0으로 나눌 수 없습니다")
+                return s_mul(a, s_pow(b, Fraction(-1)))
+            return s_add(a, b if op == "+" else s_mul(Fraction(-1), b))
+        if fn is sqrt:
+            return s_pow(args[0], HALF)
+        if not all(isinstance(x, Fraction) for x in args):
+            raise CalcError("이 함수는 x에 대해 미분할 수 없습니다")
+        value = fn(*args)
+        if not isinstance(value, Fraction):
+            raise CalcError("이 함수는 diff 안에 쓸 수 없습니다")
+        return value
+
+    def unary(self):
+        if self.accept("-"):
+            return s_mul(Fraction(-1), self.unary())
+        return super().unary()
+
+    def primary(self):
+        kind, text, pos = self.token
+        if kind == "name" and (text == "x" or text in CONSTANTS):
+            self.i += 1
+            return ("s", "π" if text == "pi" else text)
+        value = super().primary()
+        if isinstance(value, float):
+            raise CalcError("diff 안의 Ans와 M은 정수나 분수일 때만 쓸 수 있습니다", pos)
+        return value
+
+    def call(self, name, pos):
+        if name not in SYMBOLIC + ("diff", "exp", "log", "cbrt", "root"):
+            return super().call(name, pos)
+        if not self.accept("("):
+            raise CalcError(f"{name} 뒤에 괄호가 필요합니다. 예: {name}(…)", self.token[2])
+        args = [self.expression()]
+        while self.accept(","):
+            args.append(self.expression())
+        self.close()
+        count = {"root": (2,), "log": (1, 2)}.get(name, (1,))
+        if len(args) not in count:
+            raise CalcError(f"diff 안에서 {name}에는 값이 {'~'.join(map(str, count))}개 필요합니다", pos)
+
+        def make():
+            u = args[-1]
+            if name == "diff":  # diff(diff(f)): 이계도함수
+                return derive(u, [20_000])
+            if name == "exp":
+                return s_pow(E, u)
+            if name == "cbrt":
+                return s_pow(u, Fraction(1, 3))
+            if name == "root":
+                return s_pow(u, s_pow(args[0], Fraction(-1)))
+            if name == "log":
+                base = args[0] if len(args) == 2 else Fraction(10)
+                if isinstance(base, Fraction) and isinstance(u, Fraction):
+                    value = log(base, u)
+                    if isinstance(value, Fraction):
+                        return value
+                if base == 1:
+                    raise CalcError("로그의 밑은 1이 아닌 양수여야 합니다")
+                return s_mul(s_fn("ln", u), s_pow(s_fn("ln", base), Fraction(-1)))
+            return s_fn(name, u)
+        return Parser.run(self, pos, make)
 
 
 def evaluate(text, mode="DEG", variables=None, wheel=False):
@@ -866,18 +1341,29 @@ def factor_text(n):
     return " × ".join(parts)
 
 
+WIDE = 10 ** 8          # Decimal이 다룰 지수의 범위
+
+
+def to_decimal(n):
+    """정수의 앞 60자리쯤을 Decimal로. 큰 수도 위쪽 비트만 써서 바로 구한다."""
+    shift = max(0, abs(n).bit_length() - 230)
+    with localcontext() as ctx:
+        ctx.prec, ctx.Emax, ctx.Emin = 70, WIDE, -WIDE
+        return Decimal(n >> shift) * Decimal(2) ** shift
+
+
 def decimal_text(d, digits):
     """Decimal을 유효숫자 digits자리로. 아주 크거나 작으면 a × 10ⁿ 꼴."""
     with localcontext() as ctx:
-        ctx.prec = digits
+        ctx.prec, ctx.Emax, ctx.Emin = digits, WIDE, -WIDE
         d = +d
-    if d == 0:
-        return "0"
-    exponent = d.adjusted()
-    if -7 <= exponent < digits:
-        text = format(d, "f")
-        return text.rstrip("0").rstrip(".") if "." in text else text
-    text = format(d.scaleb(-exponent), "f")
+        if d == 0:
+            return "0"
+        exponent = d.adjusted()
+        if -7 <= exponent < digits:
+            text = format(d, "f")
+            return text.rstrip("0").rstrip(".") if "." in text else text
+        text = format(d.scaleb(-exponent), "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
     return f"{text} × 10{str(exponent).translate(SUPERSCRIPT)}"
@@ -1092,12 +1578,25 @@ def describe_cfrac(view):
     return out
 
 
+DEFER_BITS = 300_000    # 이보다 큰 정수(약 9만 자리)는 근삿값을 먼저 보내고 정확값은 나중에 구한다
+
+
 def describe(x):
     """계산 결과를 화면에 보낼 형태로 바꾼다."""
     if isinstance(x, InBase):
         return describe_base(x)
     if isinstance(x, AsCFrac):
         return describe_cfrac(x)
+    if isinstance(x, Derivative):
+        out = {"raw": None, "approx": False, "main": s_text(x.result),
+               "details": [["함수", "f(x) = " + s_text(x.function)]]}
+        if len(out["main"]) > 5_000:
+            raise CalcError("미분한 식이 너무 복잡합니다")
+        if isinstance(x.result, Fraction):
+            out["raw"] = describe(x.result)["raw"]
+        if any(name + "(" in out["main"] + out["details"][0][1] for name in TRIG + INVERSE_TRIG):
+            out["details"].append(["각도", "라디안 기준"])
+        return out
     if isinstance(x, FromCFrac):
         out = describe(Fraction(x))
         if x.denominator > 1:
@@ -1117,14 +1616,17 @@ def describe(x):
         return out
 
     n, d = x.numerator, x.denominator
-    out["raw"] = f"{n}/{d}"
+    out["raw"] = f"{n:x}/{d:x}"  # 16진법은 아주 큰 수도 빠르게 읽고 쓴다
+    if d == 1 and n.bit_length() > DEFER_BITS:
+        out["main"], out["approx"], out["later"] = decimal_text(to_decimal(n), 15), True, True
+        return out
     if d == 1:
         text = str(n)
         count = len(text.lstrip("-"))
         if count <= 21:
             out["main"] = text
         else:
-            out["main"] = decimal_text(Decimal(n), 15)
+            out["main"] = decimal_text(to_decimal(n), 15)
             out["approx"] = True
             out["details"].append([f"정확값 ({count:,}자리)", text])
         if 2 <= n <= 10 ** 18:
@@ -1132,9 +1634,11 @@ def describe(x):
         return out
 
     with localcontext() as ctx:
-        ctx.prec = 40
-        value = Decimal(n) / Decimal(d)
-        exact = value * d == n and len(value.normalize().as_tuple().digits) <= 15
+        ctx.prec, ctx.Emax, ctx.Emin = 50, WIDE, -WIDE
+        value = (to_decimal(n) / to_decimal(d)).normalize()
+        _, digits, exponent = value.as_tuple()
+        exact = len(digits) <= 15 and abs(n) * 10 ** max(0, -exponent) == (
+            int("".join(map(str, digits))) * 10 ** max(0, exponent) * d)
     out["main"] = decimal_text(value, 15)
     out["approx"] = not exact
     out["details"].append(["분수", f"{n}/{d}"])
@@ -1147,23 +1651,29 @@ def describe(x):
 
 def restore(raw):
     """describe()의 raw 문자열을 다시 값으로 (Ans, M에 사용)."""
-    if not isinstance(raw, str) or len(raw) > 700_000:
+    if not isinstance(raw, str) or len(raw) > 9_000_000:
         raise CalcError("저장된 값을 읽을 수 없습니다")
     if raw in WHEEL:
         return WHEEL[raw]
     try:
-        return check(Fraction(raw) if re.fullmatch(r"-?[0-9]+/[0-9]+", raw) else float(raw))
+        if re.fullmatch(r"-?[0-9a-f]+/[0-9a-f]+", raw):
+            n, d = raw.split("/")
+            return check(Fraction(int(n, 16), int(d, 16)))
+        return check(float(raw))
     except (ValueError, ZeroDivisionError):
         raise CalcError("저장된 값을 읽을 수 없습니다") from None
 
 
 def handle_calc(data):
     try:
+        if isinstance(data, dict) and "exact" in data:  # 두 번째 단계: 큰 정수의 모든 자리
+            digits = str(restore(data["exact"]).numerator)
+            return {"label": f"정확값 ({len(digits.lstrip('-')):,}자리)", "digits": digits}
         if not isinstance(data, dict) or not isinstance(data.get("expr"), str):
             raise CalcError("요청 형식이 올바르지 않습니다")
         stored = data.get("vars")
         stored = stored if isinstance(stored, dict) else {}
-        variables = {k: restore(stored[k]) for k in ("Ans", "M") if k in stored}
+        variables = {k: restore(stored[k]) for k in ("Ans", "M") if k in stored and k in data["expr"]}
         return describe(evaluate(data["expr"], data.get("mode", "DEG"), variables,
                                  data.get("wheel") is True))
     except CalcError as err:
@@ -1198,7 +1708,8 @@ def calculate_json(text):
     <code>nDay(2026,12,29)</code>는 1년 1월 1일을 1로 센 날짜 번호입니다.<br>
     <code>base(12.34567,3)</code>은 12.34567을 3진법으로 나타냅니다. (2~36진법)<br>
     <code>moq(8,3)</code>은 8을 3으로 나눈 몫, <code>mod(8,3)</code>은 나머지입니다.<br>
-    <code>cfrac(415/93)</code>은 연분수로 바꾸고, <code>cfrac(4,2,6,7)</code>은 연분수를 계산합니다.</p>
+    <code>cfrac(415/93)</code>은 연분수로 바꾸고, <code>cfrac(4,2,6,7)</code>은 연분수를 계산합니다.<br>
+    <code>diff(x^3)</code>은 x에 대해 미분하고, <code>diff(x^3,2)</code>는 x=2에서의 미분계수를 구합니다.</p>
     <div class="head"><h2>계산 기록</h2><button id="clear" type="button">비우기</button></div>
     <div id="empty">계산한 식이 여기에 쌓입니다. 누르면 다시 불러옵니다.</div>
     <ul id="history"></ul>
@@ -1218,11 +1729,11 @@ const KEYS = [
   ["ln","ln(","","eˣ","e^("], ["log","log(","","10ˣ","10^("], ["√","√(","","∛","cbrt("],
   ["sinh","sinh(","","sinh⁻¹","asinh("], ["cosh","cosh(","","cosh⁻¹","acosh("], ["tanh","tanh(","","tanh⁻¹","atanh("],
   ["x²","^2","","x³","^3"], ["xʸ","^","","ʸ√x","root("], ["x⁻¹","^(-1)"],
-  ["nCr","nCr(","","base","base("], ["nPr","nPr(","","nDay","nDay("], ["gcd","gcd(","","cfrac","cfrac("], ["lcm","lcm("], ["mod","mod(","","moq","moq("], ["⌊x⌋","floor(","","⌈x⌉","ceil("],
+  ["nCr","nCr(","","base","base("], ["nPr","nPr(","","nDay","nDay("], ["gcd","gcd(","","cfrac","cfrac("], ["lcm","lcm(","","diff","diff("], ["mod","mod(","","moq","moq("], ["⌊x⌋","floor(","","⌈x⌉","ceil("],
   ["(","("], [")",")"], [",",","], ["n!","!"], ["%","%"], ["|x|","abs("],
   ["π","π"], ["7","7","num"], ["8","8","num"], ["9","9","num"], ["÷","÷","op"], ["MC","@mc"],
   ["e","e"], ["4","4","num"], ["5","5","num"], ["6","6","num"], ["×","×","op"], ["MR","M"],
-  ["EXP","E"], ["1","1","num"], ["2","2","num"], ["3","3","num"], ["−","-","op"], ["M−","@m-"],
+  ["EXP","E","","x","x"], ["1","1","num"], ["2","2","num"], ["3","3","num"], ["−","-","op"], ["M−","@m-"],
   ["Ans","Ans"], ["0","0","num"], [".",".","num"], ["=","@equals","go"], ["+","+","op"], ["M+","@m+"],
 ];
 const NAMES = {"⌫":"한 칸 지우기", "◀":"커서 왼쪽", "▶":"커서 오른쪽", "AC":"전체 지우기", "=":"계산"};
@@ -1246,7 +1757,7 @@ function paint() {
 
 function insert(text) {
   if (fresh) {                       // 계산 직후: 연산자면 Ans에 이어서, 아니면 새 식
-    expr.value = /^[-+*/×÷^!%]/.test(text) ? "Ans" : "";
+    expr.value = fresh !== "formula" && /^[-+*/×÷^!%]/.test(text) ? "Ans" : "";
     expr.setSelectionRange(expr.value.length, expr.value.length);
     fresh = false;
   }
@@ -1297,6 +1808,10 @@ function show(r) {
   }));
 }
 
+function used(text) {                // 식에 나오는 Ans, M만 보냄 (아주 큰 수일 수 있음)
+  return Object.fromEntries(Object.entries(vars).filter(([name]) => text.includes(name)));
+}
+
 // 파이썬(Pyodide)을 별도 작업자에서 실행해, 오래 걸리는 계산에도 화면이 멈추지 않게 한다.
 const PYODIDE = "https://cdn.jsdelivr.net/npm/pyodide@314.0.8/";
 const waiting = new Map();
@@ -1335,12 +1850,27 @@ worker.onmessage = ({ data }) => {
 };
 worker.postMessage({ source: $("python").textContent });
 
-function calculate(text) {
+function ask(request) {
   if (failed) return Promise.resolve({ error: FAIL });
   return new Promise(done => {
     waiting.set(++nextId, done);
-    worker.postMessage({ id: nextId, request: JSON.stringify({ expr: text, mode: MODES[mode], wheel, vars }) });
+    worker.postMessage({ id: nextId, request: JSON.stringify(request) });
   });
+}
+
+function calculate(text) {
+  return ask({expr: text, mode: MODES[mode], wheel, vars: used(text)});
+}
+
+async function reveal(r) {           // 큰 수: 근삿값을 먼저 보여 주고 정확값은 나중에 채움
+  if (!r.later) return show(r);
+  const label = "정확값";
+  show({...r, details: [[label, "계산 중…"], ...r.details]});
+  const row = [...$("details").children].find(d => d.firstChild.textContent === label);
+  const full = await ask({exact: r.raw});
+  if (!row.isConnected) return;      // 그 사이 화면이 바뀌었으면 버림
+  row.firstChild.textContent = full.label || label;
+  row.lastChild.textContent = full.digits || full.error;
 }
 
 async function equals() {
@@ -1349,27 +1879,28 @@ async function equals() {
   $("details").replaceChildren(); $("main").className = ""; $("main").textContent = "계산 중…";
   const r = await calculate(text);
   if (id !== seq) return;            // 그 사이 새 계산이나 AC가 있었으면 무시
-  show(r);
+  reveal(r);
   if (r.error) {
     if (r.pos != null && expr.value === text) expr.setSelectionRange(r.pos, r.pos);
     return;
   }
-  vars.Ans = r.raw;
-  fresh = expr.value === text;
+  if (r.raw !== null) vars.Ans = r.raw;      // 도함수처럼 수가 아닌 결과는 Ans에 넣지 않음
+  fresh = expr.value === text && (r.raw !== null || "formula");
   remember(text, r);
 }
 
 async function memory(sign) {
-  const text = fresh ? "Ans" : expr.value.trim() || "Ans";   // 계산 직후에는 출력된 값을 더함
+  const text = fresh && fresh !== "formula" ? "Ans" : expr.value.trim() || "Ans";   // 계산 직후에는 출력된 값을 더함
   const value = await calculate(text);
   if (value.error) return show(value);
+  if (value.raw === null) return show({error: "도함수는 메모리에 넣을 수 없습니다"});
   const old = vars.Ans;
   vars.Ans = value.raw;
   const sum = await calculate("M" + sign + "Ans");
   if (old === undefined) delete vars.Ans; else vars.Ans = old;
   if (sum.error) return show(sum);
   vars.M = sum.raw;
-  show({...sum, details: [["메모리", "M" + sign + " 저장됨"]]});
+  reveal({...sum, details: [["메모리", "M" + sign + " 저장됨"]]});
   paint();
 }
 
