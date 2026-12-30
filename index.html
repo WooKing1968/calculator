@@ -133,7 +133,7 @@ def need_int(x, name):
 
 def check(x):
     """너무 큰 값, 무한대, NaN을 걸러 낸다."""
-    if isinstance(x, (Wheel, InBase)):
+    if isinstance(x, (Wheel, View)):
         return x
     if isinstance(x, Fraction):
         if max(x.numerator.bit_length(), x.denominator.bit_length()) > MAX_BITS:
@@ -363,15 +363,108 @@ def day_number(y, m, d):
     return Fraction(365 * y + y // 4 - y // 100 + y // 400 + (153 * m - 1987) // 5 + d)
 
 
-class InBase:
-    """base(x, b)의 결과: 값은 x 그대로이고 b진법으로 출력한다."""
-    ERROR = "base는 식의 맨 바깥에만 쓸 수 있습니다. 예: base(1+2, 3)"
+class View:
+    """값은 그대로 두고 출력 방식만 바꾸는 결과. 다른 계산에는 넣을 수 없다."""
+    ERROR = ""
 
-    def __init__(self, value, base):
-        self.value, self.base = value, base
+    @staticmethod
+    def plain(value):
+        return Fraction(value) if isinstance(value, Fraction) else value  # FromCFrac -> Fraction
 
     def __neg__(self):
         raise CalcError(self.ERROR)
+
+
+class InBase(View):
+    """base(x, b)의 결과: x를 b진법으로 출력한다."""
+    ERROR = "base는 식의 맨 바깥에만 쓸 수 있습니다. 예: base(1+2, 3)"
+
+    def __init__(self, value, base):
+        self.value, self.base = self.plain(value), base
+
+
+class AsCFrac(View):
+    """cfrac(x)의 결과: x를 연분수로 출력한다. surd는 정확한 제곱근 꼴(없으면 None)."""
+    ERROR = "값이 하나인 cfrac은 식의 맨 바깥에만 쓸 수 있습니다. 예: cfrac(1+2/3)"
+
+    def __init__(self, value, surd=None):
+        self.value, self.surd = self.plain(value), surd
+
+
+class FromCFrac(Fraction):
+    """cfrac(a0, a1, ...)의 결과: 보통 분수처럼 계산되고, 출력할 때 분수를 앞세운다."""
+
+
+def from_cfrac(*terms):
+    terms = [need_int(t, "cfrac") for t in terms]
+    value = Fraction(terms[-1])
+    for t in reversed(terms[:-1]):
+        if value == 0:
+            raise CalcError("연분수 계산 중에 0으로 나누게 됩니다")
+        value = t + 1 / value
+    result = FromCFrac(value)
+    result.terms = terms
+    return result
+
+
+class NotSurd(Exception):
+    """a + b√d (a, b는 유리수) 꼴로 정확하게 나타낼 수 없음."""
+
+
+class Surd:
+    """a + b√d. d는 제곱인수가 없는 2 이상의 정수, b는 0이 아님."""
+
+    def __init__(self, a, b, d):
+        self.a, self.b, self.d = a, b, d
+
+    def __neg__(self):
+        return Surd(-self.a, -self.b, self.d)
+
+
+def surd_sqrt(x):
+    """유리수 x > 0의 제곱근을 Surd로."""
+    n = x.numerator * x.denominator  # √(p/q) = √(pq) / q
+    if n > 10 ** 18:
+        raise NotSurd
+    outside, d = 1, 1
+    factors = factorize(n)
+    for p in set(factors):
+        k = factors.count(p)
+        outside *= p ** (k // 2)
+        d *= p ** (k % 2)
+    return Surd(Fraction(0), Fraction(outside, x.denominator), d)
+
+
+def surd_calc(op, x, y):
+    if op == "^":
+        if not is_int(y) or abs(y) > 200:
+            raise NotSurd
+        result = Fraction(1)
+        for _ in range(abs(y.numerator)):
+            result = surd_calc("*", result, x)
+        return result if y >= 0 else surd_calc("/", Fraction(1), result)
+    d = x.d if isinstance(x, Surd) else y.d if isinstance(y, Surd) else 1
+    parts = []
+    for v in (x, y):
+        if isinstance(v, Surd):
+            if v.d != d:
+                raise NotSurd
+            parts += [v.a, v.b]
+        else:
+            parts += [v, Fraction(0)]
+    a, b, p, q = parts
+    if op == "/":
+        norm = p * p - d * q * q
+        if norm == 0:
+            raise NotSurd
+        p, q, op = p / norm, -q / norm, "*"
+    if op == "*":
+        a, b = a * p + d * b * q, a * q + b * p
+    else:
+        a, b = (a + p, b + q) if op == "+" else (a - p, b - q)
+    if max(abs(v).numerator.bit_length() + v.denominator.bit_length() for v in (a, b)) > 1_000:
+        raise NotSurd
+    return Surd(a, b, d) if b else a
 
 
 def in_base(x, b):
@@ -453,6 +546,7 @@ FUNCTIONS = {
     "nPr": (permutation, 2, 2),
     "nDay": (day_number, 3, 3),
     "base": (in_base, 2, 2),
+    "cfrac": (lambda *a: AsCFrac(a[0]) if len(a) == 1 else from_cfrac(*a), 1, 500),
     "gcd": (gcd, 1, 50),
     "lcm": (lcm, 1, 50),
     "mod": (modulo, 2, 2),
@@ -520,8 +614,9 @@ class Parser:
     def run(self, pos, fn, *args):
         """계산을 실행하고, 오류에 수식 위치를 붙인다."""
         try:
-            if any(isinstance(x, InBase) for x in args):
-                raise CalcError(InBase.ERROR)
+            for x in args:
+                if isinstance(x, View):
+                    raise CalcError(x.ERROR)
             if fn is not calc and any(isinstance(x, Wheel) for x in args):
                 raise CalcError("∞와 ⊥는 사칙연산과 정수 거듭제곱에만 쓸 수 있습니다")
             return check(fn(*args))
@@ -625,9 +720,11 @@ class Parser:
     def call(self, name, pos):
         if not self.accept("("):
             raise CalcError(f"{name} 뒤에 괄호가 필요합니다. 예: {name}(…)", self.token[2])
+        start = self.i
         args = [self.expression()]
         while self.accept(","):
             args.append(self.expression())
+        stop = self.i
         self.close()
 
         if name in TRIG:
@@ -641,7 +738,48 @@ class Parser:
         if not low <= len(args) <= high:
             count = str(low) if low == high else f"{low}~{high}"
             raise CalcError(f"{name}에는 값이 {count}개 필요합니다", pos)
-        return self.run(pos, fn, *args)
+        result = self.run(pos, fn, *args)
+        if isinstance(result, AsCFrac) and isinstance(result.value, float):
+            # √2처럼 제곱근이 든 식은 정확한 꼴로 다시 계산해 순환하는 연분수를 찾는다.
+            try:
+                exact = SurdParser(self, self.tokens[start:stop]).parse()
+            except (NotSurd, CalcError):
+                return result
+            result = AsCFrac(result.value, exact) if isinstance(exact, Surd) else AsCFrac(exact)
+        return result
+
+
+class SurdParser(Parser):
+    """식을 a + b√d 꼴로 정확하게 계산한다. 그럴 수 없으면 NotSurd."""
+
+    def __init__(self, parent, tokens):
+        self.tokens = tokens + [("end", "", 0)]
+        self.i = 0
+        self.mode, self.variables, self.wheel = parent.mode, parent.variables, parent.wheel
+
+    def parse(self):
+        value = super().parse()
+        if isinstance(value, float):
+            raise NotSurd
+        return value
+
+    def run(self, pos, fn, *args):
+        if any(isinstance(x, (float, Wheel)) for x in args):
+            raise NotSurd
+        if any(isinstance(x, Surd) for x in args):
+            if fn is not calc:
+                raise NotSurd
+            return surd_calc(*args[:3])
+        value = super().run(pos, fn, *args)
+        if not isinstance(value, float):
+            return value
+        if fn is sqrt:
+            return surd_sqrt(args[0])
+        if fn is root and args[0] == 2:
+            return surd_sqrt(args[1])
+        if fn is calc and args[0] == "^" and args[2].denominator == 2 and args[1] > 0:
+            return surd_calc("^", surd_sqrt(args[1]), Fraction(args[2].numerator))
+        raise NotSurd
 
 
 def evaluate(text, mode="DEG", variables=None, wheel=False):
@@ -819,10 +957,154 @@ def describe_base(view):
     return out
 
 
+CFRAC_TERMS = 30        # 긴 연분수에서 보여 줄 항의 개수
+CONVERGENTS = 12        # 보여 줄 근사분수의 개수
+
+
+def rational_terms(x):
+    n, d = x.numerator, x.denominator
+    terms = []
+    while d:
+        q, r = divmod(n, d)
+        terms.append(q)
+        n, d = d, r
+    return terms
+
+
+def surd_terms(x):
+    """a + b√d의 연분수를 (항들, 순환 시작 위치)로. x = (P + √D) / Q 꼴로 바꿔 계산한다."""
+    q = math.lcm(x.a.denominator, x.b.denominator)
+    p, b = int(x.a * q), int(x.b * q)
+    if b < 0:
+        p, q = -p, -q
+    big = b * b * x.d
+    if (big - p * p) % q:
+        p, big, q = p * abs(q), big * q * q, q * abs(q)
+    s = math.isqrt(big)
+    terms, seen = [], {}
+    while (p, q) not in seen and len(terms) < 10_000:
+        seen[p, q] = len(terms)
+        a = (p + s) // q if q > 0 else (p + s + 1) // q
+        terms.append(a)
+        p = a * q - p
+        q = (big - p * p) // q
+    return terms, seen.get((p, q))
+
+
+def simplest_between(low, high):
+    """low 이상 high 이하에서 분모가 가장 작은 분수."""
+    n = math.floor(low)
+    if n == low:
+        return Fraction(n)
+    if n < math.floor(high):
+        return Fraction(n + 1)
+    return n + 1 / simplest_between(1 / (high - n), 1 / (low - n))
+
+
+def float_terms(x):
+    """근삿값 x의 연분수에서 반올림 오차의 영향을 받지 않는 항들과, 딱 떨어지는지 여부."""
+    x = Fraction(x)
+    error = abs(x) / 10 ** 15
+    low, high = x - error, x + error
+    simple = simplest_between(low, high)
+    if simple.denominator ** 2 * error < Fraction(1, 1000):
+        return rational_terms(simple), True
+    terms = []
+    for a, b in zip(rational_terms(low), rational_terms(high)):
+        if a != b:
+            break
+        terms.append(a)
+    return terms, False
+
+
+def cfrac_text(terms, more=False):
+    """[a0;a1, a2, ...] 꼴."""
+    text = str(terms[0])
+    if len(terms) > 1:
+        text += ";" + ", ".join(map(str, terms[1:]))
+    if more:
+        text += ", …" if len(terms) > 1 else "; …"
+    return f"[{text}]"
+
+
+def convergents(terms, count):
+    out = []
+    h0, h, k0, k = 1, terms[0], 0, 1
+    for i in range(min(count, len(terms))):
+        if i:
+            h0, h = h, terms[i] * h + h0
+            k0, k = k, terms[i] * k + k0
+        out.append(str(h) if k == 1 else f"{h}/{k}")
+    return out
+
+
+def describe_cfrac(view):
+    x = view.value
+    plain = describe(x)
+    out = {"raw": plain["raw"], "approx": False, "details": []}
+    decimal = ["소수", ("≈ " if plain["approx"] else "") + plain["main"]]
+    known, ended = None, False          # 근사분수에 쓸 항들, 연분수가 유한한지
+
+    if view.surd is not None:
+        known, start = surd_terms(view.surd)
+        if start is None:
+            out["main"] = cfrac_text(known[:CFRAC_TERMS], True)
+        else:
+            cycle = known[start:]
+            if len(known) <= 60:
+                pre = known[:start]
+                loop = "(" + ", ".join(map(str, cycle)) + ")"
+                if not pre:
+                    out["main"] = f"[{loop}]"
+                elif len(pre) == 1:
+                    out["main"] = f"[{pre[0]};{loop}]"
+                else:
+                    out["main"] = cfrac_text(pre)[:-1] + f", {loop}]"
+            else:
+                out["main"] = cfrac_text(known[:CFRAC_TERMS], True)
+            out["details"].append(["순환마디 길이", f"{len(cycle):,}개"])
+            while len(known) <= CONVERGENTS:
+                known = known + cycle
+    elif isinstance(x, float):
+        known, ended = float_terms(x)
+        if not known:
+            raise CalcError("근삿값의 유효숫자가 부족해 연분수를 구할 수 없습니다")
+        out["approx"] = ended
+        out["main"] = cfrac_text(known, not ended)
+        if not ended:
+            out["details"].append(["믿을 수 있는 항", f"처음 {len(known)}개 (근삿값에서 계산)"])
+    else:
+        if max(x.numerator.bit_length(), x.denominator.bit_length()) > 20_000:
+            raise CalcError("cfrac으로 바꾸기에는 수가 너무 큽니다")
+        known, ended = rational_terms(x), True
+        if len(known) > 60:
+            out["main"] = cfrac_text(known[:CFRAC_TERMS], True)
+            out["details"].append([f"전체 ({len(known):,}개 항)", cfrac_text(known)])
+        else:
+            out["main"] = cfrac_text(known)
+        if x.denominator > 1:
+            out["details"].append(["분수", f"{x.numerator}/{x.denominator}"])
+    out["details"].append(decimal)
+    shown = convergents(known, CONVERGENTS)
+    if len(known) > 1:
+        more = not ended or len(known) > CONVERGENTS
+        out["details"].append(["근사분수", ", ".join(shown) + (", …" if more else "")])
+    return out
+
+
 def describe(x):
     """계산 결과를 화면에 보낼 형태로 바꾼다."""
     if isinstance(x, InBase):
         return describe_base(x)
+    if isinstance(x, AsCFrac):
+        return describe_cfrac(x)
+    if isinstance(x, FromCFrac):
+        out = describe(Fraction(x))
+        if x.denominator > 1:
+            out["details"][0] = ["소수", ("≈ " if out["approx"] else "") + out["main"]]
+            out["main"], out["approx"] = f"{x.numerator}/{x.denominator}", False
+        out["details"].insert(0, ["연분수", cfrac_text(x.terms)])
+        return out
     out = {"approx": False, "details": []}
     if isinstance(x, Wheel):
         out["raw"] = out["main"] = x.symbol
@@ -915,7 +1197,8 @@ def calculate_json(text):
     <b>휠 이론</b>을 켜면 0으로 나눌 수 있습니다. <code>1/0</code>은 ∞, <code>0/0</code>은 ⊥입니다.<br>
     <code>nDay(2026,12,29)</code>는 1년 1월 1일을 1로 센 날짜 번호입니다.<br>
     <code>base(12.34567,3)</code>은 12.34567을 3진법으로 나타냅니다. (2~36진법)<br>
-    <code>moq(8,3)</code>은 8을 3으로 나눈 몫, <code>mod(8,3)</code>은 나머지입니다.</p>
+    <code>moq(8,3)</code>은 8을 3으로 나눈 몫, <code>mod(8,3)</code>은 나머지입니다.<br>
+    <code>cfrac(415/93)</code>은 연분수로 바꾸고, <code>cfrac(4,2,6,7)</code>은 연분수를 계산합니다.</p>
     <div class="head"><h2>계산 기록</h2><button id="clear" type="button">비우기</button></div>
     <div id="empty">계산한 식이 여기에 쌓입니다. 누르면 다시 불러옵니다.</div>
     <ul id="history"></ul>
@@ -935,7 +1218,7 @@ const KEYS = [
   ["ln","ln(","","eˣ","e^("], ["log","log(","","10ˣ","10^("], ["√","√(","","∛","cbrt("],
   ["sinh","sinh(","","sinh⁻¹","asinh("], ["cosh","cosh(","","cosh⁻¹","acosh("], ["tanh","tanh(","","tanh⁻¹","atanh("],
   ["x²","^2","","x³","^3"], ["xʸ","^","","ʸ√x","root("], ["x⁻¹","^(-1)"],
-  ["nCr","nCr(","","base","base("], ["nPr","nPr(","","nDay","nDay("], ["gcd","gcd("], ["lcm","lcm("], ["mod","mod(","","moq","moq("], ["⌊x⌋","floor(","","⌈x⌉","ceil("],
+  ["nCr","nCr(","","base","base("], ["nPr","nPr(","","nDay","nDay("], ["gcd","gcd(","","cfrac","cfrac("], ["lcm","lcm("], ["mod","mod(","","moq","moq("], ["⌊x⌋","floor(","","⌈x⌉","ceil("],
   ["(","("], [")",")"], [",",","], ["n!","!"], ["%","%"], ["|x|","abs("],
   ["π","π"], ["7","7","num"], ["8","8","num"], ["9","9","num"], ["÷","÷","op"], ["MC","@mc"],
   ["e","e"], ["4","4","num"], ["5","5","num"], ["6","6","num"], ["×","×","op"], ["MR","M"],
