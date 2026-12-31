@@ -47,6 +47,24 @@ math { font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", math, 
 #details dt { color: var(--lcd-muted); flex: none; }
 #details dd { margin: 0; font-family: var(--mono); text-align: right; overflow-wrap: anywhere;
   max-height: 110px; overflow-y: auto; }
+#graph { margin: 0 0 22px; }
+.calc #graph { margin: 12px 0 0; }
+#stage { position: relative; aspect-ratio: 1; border-radius: 8px; overflow: hidden; background: #f6f8f5;
+  touch-action: none; cursor: grab; user-select: none; }
+#stage:active { cursor: grabbing; }
+#stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+#stage canvas[hidden], #stage canvas[hidden] + #names { display: none; }
+#none { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; text-align: center; font-size: 15px; color: #9c2413; }
+#none[hidden] { display: none; }
+#where { position: absolute; right: 8px; bottom: 6px; font: 12px var(--mono); background: #f6f8f5d9; padding: 1px 5px; border-radius: 4px; }
+.tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.tools button { border: 0; border-radius: 6px; padding: 7px 11px; font: inherit; font-size: 14px; background: var(--op); color: var(--ink); cursor: pointer; }
+.tools button[hidden] { display: none; }
+.tools span { font-size: 12px; color: var(--muted); }
+.calc .tools span { color: #b9c4ca; }
+#graph.big { position: fixed; inset: 0; z-index: 5; margin: 0; padding: 12px; background: var(--page); display: flex; flex-direction: column; }
+#graph.big #stage { aspect-ratio: auto; flex: 1; min-height: 0; }
+#graph.big .tools span { color: var(--muted); }
 .keys { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 7px; margin-top: 14px; }
 .keys button {
   height: 40px; border: 0; border-radius: 7px; font: 16px/1 var(--mono); cursor: pointer;
@@ -614,7 +632,7 @@ CONSTANTS = {"pi": math.pi, "π": math.pi, "e": math.e}
 
 # ─────────────────────────────── 2. 수식 해석기 ──────────────────────────────
 
-NAMES = sorted([*FUNCTIONS, *TRIG, *INVERSE_TRIG, *HYPERBOLIC, *CONSTANTS, *WHEEL, "Ans", "M", "diff", "x"],
+NAMES = sorted([*FUNCTIONS, *TRIG, *INVERSE_TRIG, *HYPERBOLIC, *CONSTANTS, *WHEEL, "Ans", "M", "diff", "x", "y", "z"],
                key=len, reverse=True)
 TOKEN = re.compile(
     r"\s*(?:(?P<num>(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:E[+-]?[0-9]+)?)"
@@ -760,8 +778,8 @@ class Parser:
         if kind == "name":
             if text in CONSTANTS:
                 return CONSTANTS[text]
-            if text == "x":
-                raise CalcError("x는 diff 안에서만 쓸 수 있습니다. 예: diff(x^3)", pos)
+            if text in LETTERS:
+                raise CalcError("문자는 diff(x^3)이나 y=x^2 같은 식에서만 쓸 수 있습니다", pos)
             if text in WHEEL or text in ("Ans", "M"):
                 value = WHEEL.get(text) or self.variables.get(text, Fraction(0))
                 if isinstance(value, Wheel) and not self.wheel:
@@ -864,6 +882,7 @@ class SurdParser(Parser):
 #             ("+", (항, ...))             합
 #             ("*", 계수, ((밑, 지수), ...))  곱과 거듭제곱
 
+LETTERS = ("x", "y", "z")
 X, E = ("s", "x"), ("s", "e")
 HALF = Fraction(1, 2)
 SYMBOLIC = ("ln", "abs") + TRIG + INVERSE_TRIG + HYPERBOLIC
@@ -1137,7 +1156,9 @@ def ordered_terms(n):
     def order(t):
         _, f = split_mul(t)
         if all((b == X or not has_x(b)) and not has_x(e) for b, e in f.items()):
-            return (-f[X] if isinstance(f.get(X, 0), Fraction) else 0, "") if X in f else (0, "")
+            if X in f:
+                return (-f[X] if isinstance(f[X], Fraction) else 0, "")
+            return (-0.25, s_text(t)) if any(("s", v) in f for v in LETTERS) else (0, "")
         return (-0.5, s_text(t))
     terms = sorted(n[1], key=order)
     if split_mul(terms[0])[0] < 0:
@@ -1151,10 +1172,10 @@ def ordered_factors(n):
     """곱을 (분자 인수들, 분모 인수들)로. 상수, x, 지수식, 함수, 괄호 순서."""
     def rank(item):
         b, e = item
+        if b[0] == "s" and b[1] in LETTERS if isinstance(b, tuple) else False:
+            return (1, b[1])
         if not has_x(b) and not has_x(e):
             return (0, repr(item))
-        if b == X:
-            return (1, "")
         if has_x(e):
             return (2, repr(item))
         return (3 if b[0] == "f" else 4, repr(item))
@@ -1309,9 +1330,10 @@ class Derivative(View):
 
 
 class SymbolParser(Parser):
-    """diff 안의 식을 계산하지 않고 기호로 읽는다."""
+    """diff 안의 식이나 그래프의 식을 계산하지 않고 기호로 읽는다."""
 
-    def __init__(self, parent):
+    def __init__(self, parent, graph=False):
+        self.graph, self.letters = graph, LETTERS if graph else ("x",)
         self.tokens, self.i = parent.tokens, parent.i
         self.mode, self.variables, self.wheel = "RAD", parent.variables, False
 
@@ -1322,7 +1344,7 @@ class SymbolParser(Parser):
         if fn is calc:
             op, a, b = args[:3]
             if op == "^":
-                if isinstance(a, Fraction) and a <= 0 and has_x(b):
+                if not self.graph and isinstance(a, Fraction) and a <= 0 and has_x(b):
                     raise CalcError("지수에 x가 있으면 밑은 양수여야 합니다")
                 return s_pow(a, b)
             if op == "*":
@@ -1335,10 +1357,10 @@ class SymbolParser(Parser):
         if fn is sqrt:
             return s_pow(args[0], HALF)
         if not all(isinstance(x, Fraction) for x in args):
-            raise CalcError("이 함수는 x에 대해 미분할 수 없습니다")
+            raise CalcError("이 함수는 그래프로 그릴 수 없습니다" if self.graph else "이 함수는 x에 대해 미분할 수 없습니다")
         value = fn(*args)
         if not isinstance(value, Fraction):
-            raise CalcError("이 함수는 diff 안에 쓸 수 없습니다")
+            raise CalcError("이 함수는 이런 식 안에 쓸 수 없습니다")
         return value
 
     def unary(self):
@@ -1348,16 +1370,19 @@ class SymbolParser(Parser):
 
     def primary(self):
         kind, text, pos = self.token
-        if kind == "name" and (text == "x" or text in CONSTANTS):
+        if kind == "name" and (text in self.letters or text in CONSTANTS):
             self.i += 1
             return ("s", "π" if text == "pi" else text)
         value = super().primary()
+        if isinstance(value, float) and self.graph:
+            return Fraction(value)
         if isinstance(value, float):
             raise CalcError("diff 안의 Ans와 M은 정수나 분수일 때만 쓸 수 있습니다", pos)
         return value
 
     def call(self, name, pos):
-        if name not in SYMBOLIC + ("diff", "exp", "log", "cbrt", "root"):
+        steps = ("floor", "ceil") if self.graph else ()
+        if name not in SYMBOLIC + steps + ("diff", "exp", "log", "cbrt", "root"):
             return super().call(name, pos)
         if not self.accept("("):
             raise CalcError(f"{name} 뒤에 괄호가 필요합니다. 예: {name}(…)", self.token[2])
@@ -1367,12 +1392,14 @@ class SymbolParser(Parser):
         self.close()
         count = {"root": (2,), "log": (1, 2)}.get(name, (1,))
         if len(args) not in count:
-            raise CalcError(f"diff 안에서 {name}에는 값이 {'~'.join(map(str, count))}개 필요합니다", pos)
+            raise CalcError(f"{name}에는 값이 {'~'.join(map(str, count))}개 필요합니다", pos)
 
         def make():
             u = args[-1]
             if name == "diff":  # diff(diff(f)): 이계도함수
                 return derive(u, [20_000])
+            if name in steps:
+                return FUNCTIONS[name][0](u) if isinstance(u, Fraction) else ("f", name, u)
             if name == "exp":
                 return s_pow(E, u)
             if name == "cbrt":
@@ -1392,6 +1419,75 @@ class SymbolParser(Parser):
         return Parser.run(self, pos, make)
 
 
+class Graph(View):
+    """방정식 '왼쪽 = 오른쪽'의 그래프."""
+
+    def __init__(self, left, right):
+        self.left, self.right = left, right
+
+
+def letters_in(n):
+    if isinstance(n, Fraction):
+        return set()
+    if n[0] == "s":
+        return {n[1]} & set(LETTERS)
+    parts = [n[2]] if n[0] == "f" else n[1] if n[0] == "+" else [v for pair in n[2] for v in pair]
+    return set().union(*map(letters_in, parts))
+
+
+def read_equation(text, mode, variables, wheel):
+    left, right, *more = text.split("=")
+    if more:
+        raise CalcError("등호(=)는 한 번만 쓸 수 있습니다")
+    sides = []
+    for part, offset in ((left, 0), (right, len(left) + 1)):
+        try:
+            sides.append(SymbolParser(Parser(part, mode, variables, wheel), graph=True).parse())
+        except CalcError as err:
+            if err.pos is not None:
+                err.pos += offset
+            raise
+    if not letters_in(sides[0]) | letters_in(sides[1]):
+        raise CalcError("그래프를 그리려면 식에 x, y, z가 있어야 합니다. 예: x^2+y^2=1")
+    return Graph(*sides)
+
+
+def graph_tree(n):
+    """화면의 자바스크립트가 빠르게 계산할 수 있는 꼴 (JSON)."""
+    if isinstance(n, Fraction):
+        return ["n", float(n)]
+    if n[0] == "s":
+        return [n[1]] if n[1] in LETTERS else ["n", CONSTANTS[n[1]]]
+    if n[0] == "f":
+        return ["f", n[1], graph_tree(n[2])]
+    if n[0] == "+":
+        return ["+", [graph_tree(t) for t in n[1]]]
+    def exponent(e):
+        if isinstance(e, Fraction) and max(abs(e.numerator), e.denominator) < 10 ** 12:
+            return ["q", e.numerator, e.denominator]
+        return graph_tree(e)
+    return ["*", float(n[1]), [[graph_tree(b), exponent(e)] for b, e in n[2]]]
+
+
+def describe_graph(g):
+    out = {"raw": None, "approx": False, "statement": True, "details": [],
+           "main": f"{s_text(g.left)}={s_text(g.right)}"}
+    if len(out["main"]) <= 500:
+        out["math"] = math_element(s_math(g.left), "<mo>=</mo>", s_math(g.right))
+    try:
+        out["graph"] = {"F": graph_tree(s_add(g.left, s_mul(Fraction(-1), g.right))),
+                        "three": "z" in letters_in(g.left) | letters_in(g.right)}
+        for a, b in ((g.left, g.right), (g.right, g.left)):  # y = f(x), x = f(y) 꼴
+            if a in (("s", "y"), ("s", "x")) and a[1] not in letters_in(b) and not out["graph"]["three"]:
+                out["graph"].update(f=graph_tree(b), of=a[1])
+                break
+    except OverflowError:
+        raise CalcError("그래프로 그리기에는 수가 너무 큽니다") from None
+    if any(name + "(" in out["main"] for name in TRIG + INVERSE_TRIG):
+        out["details"].append(["각도", "라디안 기준"])
+    return out
+
+
 def evaluate(text, mode="DEG", variables=None, wheel=False):
     """수식 문자열을 계산해 Fraction(정확값) 또는 float(근삿값)을 돌려준다.
 
@@ -1402,6 +1498,8 @@ def evaluate(text, mode="DEG", variables=None, wheel=False):
     if mode not in ("DEG", "RAD", "GRAD"):
         raise CalcError("각도 단위가 올바르지 않습니다")
     try:
+        if "=" in text:
+            return read_equation(text, mode, variables or {}, wheel)
         return Parser(text, mode, variables or {}, wheel).parse()
     except RecursionError:
         raise CalcError("괄호가 너무 깊습니다") from None
@@ -1750,6 +1848,8 @@ def describe(x):
         return describe_base(x)
     if isinstance(x, AsCFrac):
         return describe_cfrac(x)
+    if isinstance(x, Graph):
+        return describe_graph(x)
     if isinstance(x, Derivative):
         function = s_text(x.function)
         out = {"raw": None, "approx": False, "main": s_text(x.result), "details": [["함수", "f(x) = " + function]]}
@@ -1879,6 +1979,17 @@ def calculate_json(text):
         <dl id="details"></dl>
       </div>
     </div>
+    <div id="graph" hidden>
+      <div id="stage">
+        <canvas id="plot"></canvas><canvas id="space" hidden></canvas><canvas id="names"></canvas>
+        <div id="none" hidden></div><div id="where"></div>
+      </div>
+      <div class="tools">
+        <button id="in" type="button" aria-label="확대">+</button><button id="out" type="button" aria-label="축소">−</button>
+        <button id="home" type="button">처음으로</button><button id="dim" type="button">3D로 보기</button>
+        <button id="big" type="button">크게</button><span id="tip"></span>
+      </div>
+    </div>
     <div class="keys" id="keys"></div>
   </section>
   <section class="side">
@@ -1891,6 +2002,7 @@ def calculate_json(text):
     <code>moq(8,3)</code>은 8을 3으로 나눈 몫, <code>mod(8,3)</code>은 나머지입니다.<br>
     <code>invmod(3,7)</code>은 3x ≡ 1 (mod 7)을, <code>invmod(3,4,7)</code>은 3x ≡ 4 (mod 7)을 풉니다.<br>
     <code>cfrac(415/93)</code>은 연분수로 바꾸고, <code>cfrac(4,2,6,7)</code>은 연분수를 계산합니다.<br>
+    <code>x^2+y^2=1</code>, <code>y=sin(x)</code>, <code>z=x^2-y^2</code>처럼 등호가 있으면 그래프를 그립니다.<br>
     <code>diff(x^3)</code>은 x에 대해 미분하고, <code>diff(x^3,2)</code>는 x=2에서의 미분계수를 구합니다.</p>
     <div class="head"><h2>계산 기록</h2><button id="clear" type="button">비우기</button></div>
     <div id="empty">계산한 식이 여기에 쌓입니다. 누르면 다시 불러옵니다.</div>
@@ -1912,7 +2024,7 @@ const KEYS = [
   ["sinh","sinh(","","sinh⁻¹","asinh("], ["cosh","cosh(","","cosh⁻¹","acosh("], ["tanh","tanh(","","tanh⁻¹","atanh("],
   ["x²","^2","","x³","^3"], ["xʸ","^","","ʸ√x","root("], ["x⁻¹","^(-1)","","mod⁻¹","invmod("],
   ["nCr","nCr(","","base","base("], ["nPr","nPr(","","nDay","nDay("], ["gcd","gcd(","","cfrac","cfrac("], ["lcm","lcm(","","diff","diff("], ["mod","mod(","","moq","moq("], ["⌊x⌋","floor(","","⌈x⌉","ceil("],
-  ["(","("], [")",")"], [",",","], ["n!","!"], ["%","%"], ["|x|","abs("],
+  ["(","("], [")",")"], [",",","], ["n!","!","","y","y"], ["%","%","","z","z"], ["|x|","abs(","","등호","="],
   ["π","π"], ["7","7","num"], ["8","8","num"], ["9","9","num"], ["÷","÷","op"], ["MC","@mc"],
   ["e","e"], ["4","4","num"], ["5","5","num"], ["6","6","num"], ["×","×","op"], ["MR","M"],
   ["EXP","E","","x","x"], ["1","1","num"], ["2","2","num"], ["3","3","num"], ["−","-","op"], ["M−","@m-"],
@@ -1982,7 +2094,375 @@ function fill(element, text, math) { // math: 파이썬이 만든 수식(MathML)
   else element.textContent = text;
 }
 
+// ───────── 그래프 ─────────
+const FN = {ln: Math.log, abs: Math.abs, sin: Math.sin, cos: Math.cos, tan: Math.tan,
+  asin: Math.asin, acos: Math.acos, atan: Math.atan, sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh,
+  asinh: Math.asinh, acosh: Math.acosh, atanh: Math.atanh, floor: Math.floor, ceil: Math.ceil};
+
+function rationalPower(b, p, q) {    // 음수의 홀수 제곱근은 실수로 계산
+  if (b >= 0 || q === 1) return Math.pow(b, p / q);
+  return q % 2 ? (p % 2 ? -1 : 1) * Math.pow(-b, p / q) : NaN;
+}
+
+function compile(n) {                // 파이썬이 해석한 식을 빠른 함수로
+  if (n[0] === "n") { const v = n[1]; return () => v; }
+  if (n[0] === "x") return (x, y, z) => x;
+  if (n[0] === "y") return (x, y, z) => y;
+  if (n[0] === "z") return (x, y, z) => z;
+  if (n[0] === "f") { const f = FN[n[1]], u = compile(n[2]); return (x, y, z) => f(u(x, y, z)); }
+  if (n[0] === "+") {
+    const t = n[1].map(compile);
+    return (x, y, z) => { let s = 0; for (const f of t) s += f(x, y, z); return s; };
+  }
+  const c = n[1], parts = n[2].map(([b, e]) => {
+    const f = compile(b);
+    if (e[0] === "q") {
+      const [, p, q] = e;
+      if (p === 1 && q === 1) return f;
+      if (p === 2 && q === 1) return (x, y, z) => { const v = f(x, y, z); return v * v; };
+      return (x, y, z) => rationalPower(f(x, y, z), p, q);
+    }
+    const g = compile(e);
+    return (x, y, z) => Math.pow(f(x, y, z), g(x, y, z));
+  });
+  return (x, y, z) => { let s = c; for (const f of parts) s *= f(x, y, z); return s; };
+}
+
+const plot = $("plot"), ctx = plot.getContext("2d");
+let G = null, gl = null, frame = 0, settle = 0;
+
+function setGraph(data) {
+  $("graph").hidden = !data;
+  if (!data) { G = null; $("graph").classList.remove("big"); $("big").textContent = "크게"; return; }
+  G = {data, F: compile(data.F), f: data.f && compile(data.f), three: data.three, yaw: -0.9, pitch: 0.45};
+  $("dim").hidden = data.three;
+  resetView();
+}
+
+function resetView() {
+  if (G.three) fit3(); else fit2();
+  G.yaw = -0.9; G.pitch = 0.45; G.mesh = null;
+  $("dim").textContent = G.three ? "2D로 보기" : "3D로 보기";
+  $("tip").textContent = G.three ? "끌면 회전, 휠이나 +/−로 범위 조절" : "끌면 이동, 휠이나 +/−로 확대";
+  redraw();
+}
+
+function redraw() { if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (G) G.three ? draw3() : draw2(); }); }
+
+// 부호가 바뀌는 두 점 사이에서 F = 0인 위치의 비율. 0이 아니라 극점이면 -1.
+function crossing(at, a, b) {
+  let lo = 0, hi = 1, t = 0.5, v = 0, best = 0, least = Infinity;
+  const limit = Math.max(Math.min(Math.abs(a), Math.abs(b)), 1e-9 * Math.max(Math.abs(a), Math.abs(b)));
+  for (let i = 0; i < 14; i++) {
+    t = i % 2 ? (lo + hi) / 2 : lo + (hi - lo) * a / (a - b);
+    v = at(t);
+    if (v === 0) return t;
+    if (!isFinite(v)) return -1;
+    if (Math.abs(v) < least) { least = Math.abs(v); best = t; }
+    if (v > 0 === a > 0) { lo = t; a = v; } else { hi = t; b = v; }
+  }
+  return least <= limit ? best : -1;
+}
+
+function contour(F, x0, y0, step, nx, ny, line) {      // 마칭 스퀘어
+  let below = new Float64Array(nx + 1), above = new Float64Array(nx + 1);
+  const safe = (x, y) => { const v = F(x, y, 0); return v === 0 ? 1e-300 : v; };
+  for (let i = 0; i <= nx; i++) below[i] = safe(x0 + i * step, y0);
+  for (let j = 0; j < ny; j++) {
+    const y = y0 + j * step;
+    for (let i = 0; i <= nx; i++) above[i] = safe(x0 + i * step, y + step);
+    for (let i = 0; i < nx; i++) {
+      const a = below[i], b = below[i + 1], c = above[i + 1], d = above[i];
+      if (!isFinite(a + b + c + d) || (a > 0 && b > 0 && c > 0 && d > 0) || (a < 0 && b < 0 && c < 0 && d < 0)) continue;
+      const x = x0 + i * step, p = [];
+      const edge = (u, v, sx, sy, ex, ey) => {
+        if (u > 0 === v > 0) return;
+        const t = crossing(k => F(sx + (ex - sx) * k, sy + (ey - sy) * k, 0), u, v);
+        p.push(t < 0 ? null : [sx + (ex - sx) * t, sy + (ey - sy) * t]);
+      };
+      edge(a, b, x, y, x + step, y); edge(b, c, x + step, y, x + step, y + step);
+      edge(c, d, x + step, y + step, x, y + step); edge(d, a, x, y + step, x, y);
+      if (p.length === 4 && F(x + step / 2, y + step / 2, 0) > 0 === a > 0) p.push(p.shift());
+      for (let k = 0; k + 1 < p.length; k += 2) if (p[k] && p[k + 1]) line(p[k], p[k + 1]);
+    }
+    [below, above] = [above, below];
+  }
+}
+
+function fit2() {
+  G.cx = G.cy = 0; G.half = 6;
+  if (G.f) {                         // y = f(x), x = f(y): 화면에 하나도 안 보이면 그쪽으로 이동
+    const v = [];
+    for (let i = -60; i <= 60; i++) { const u = G.f(i / 10, i / 10, 0); if (isFinite(u)) v.push(u); }
+    if (v.length && !v.some(u => Math.abs(u) < 6)) {
+      const middle = v.sort((a, b) => a - b)[v.length >> 1];
+      if (G.data.of === "y") G.cy = middle; else G.cx = middle;
+    }
+    return;
+  }
+  for (const r of [10, 1, 100, 0.1, 1000]) {
+    let box = null;
+    const n = 121, step = 2 * r / n;
+    contour(G.F, -r, -r, step, n, n, (p, q) => { for (const [x, y] of [p, q]) {
+      box = box || [x, x, y, y];
+      box = [Math.min(box[0], x), Math.max(box[1], x), Math.min(box[2], y), Math.max(box[3], y)];
+    } });
+    if (!box) continue;
+    if (Math.max(-box[0], box[1], -box[2], box[3]) > r - 1.5 * step) { G.half = r === 10 ? 6 : r; return; }
+    G.cx = (box[0] + box[1]) / 2; G.cy = (box[2] + box[3]) / 2;
+    if (Math.max(Math.abs(G.cx), Math.abs(G.cy)) < (box[1] - box[0] + box[3] - box[2]) * 0.3) G.cx = G.cy = 0;
+    G.half = 1.35 * Math.max(box[1] - G.cx, G.cx - box[0], box[3] - G.cy, G.cy - box[2]);
+    return;
+  }
+}
+
+function niceStep(raw) {
+  const p = 10 ** Math.floor(Math.log10(raw)), m = raw / p;
+  return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p;
+}
+const label = v => String(+v.toPrecision(10)).replace("-", "−");
+
+function prepare(canvas) {
+  const w = canvas.clientWidth, h = canvas.clientHeight, d = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(w * d) || canvas.height !== Math.round(h * d)) {
+    canvas.width = Math.round(w * d); canvas.height = Math.round(h * d);
+  }
+  return [w, h, d];
+}
+
+function draw2() {
+  const [w, h, d] = prepare(plot);
+  $("space").hidden = true;
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+  ctx.fillStyle = "#f6f8f5"; ctx.fillRect(0, 0, w, h);
+  const unit = 2 * G.half / Math.min(w, h);            // 1픽셀의 크기 (가로·세로 같은 비율)
+  const X = x => w / 2 + (x - G.cx) / unit, Y = y => h / 2 - (y - G.cy) / unit;
+  const left = G.cx - w / 2 * unit, right = G.cx + w / 2 * unit, low = G.cy - h / 2 * unit, high = G.cy + h / 2 * unit;
+  const step = niceStep(unit * 62);
+  const lineTo = (x1, y1, x2, y2, color) => {
+    ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  };
+  for (let i = Math.ceil(left / step); i * step <= right; i++) lineTo(X(i * step), 0, X(i * step), h, "#dbe2dc");
+  for (let i = Math.ceil(low / step); i * step <= high; i++) lineTo(0, Y(i * step), w, Y(i * step), "#dbe2dc");
+  lineTo(X(0), 0, X(0), h, "#5d6b66"); lineTo(0, Y(0), w, Y(0), "#5d6b66");
+
+  ctx.strokeStyle = "#c8461b"; ctx.lineWidth = 2.4; ctx.lineJoin = ctx.lineCap = "round"; ctx.beginPath();
+  let drawn = 0;
+  if (G.f) {
+    const vertical = G.data.of === "x", n = vertical ? h : w, m = vertical ? w : h;
+    const value = s => vertical ? X(G.f(0, high - s * unit, 0)) : Y(G.f(left + s * unit, 0, 0));
+    const link = (s0, v0, s1, v1, depth) => {
+      if (!isFinite(v0) || !isFinite(v1) || (v0 < 0 && v1 < 0) || (v0 > m && v1 > m)) return;
+      if (Math.abs(v1 - v0) > 3) {
+        if (!depth) return;                              // 아무리 좁혀도 끊겨 있음: 점근선이나 계단
+        const s = (s0 + s1) / 2, v = value(s);
+        link(s0, v0, s, v, depth - 1); link(s, v, s1, v1, depth - 1); return;
+      }
+      drawn++;
+      if (vertical) { ctx.moveTo(v0, s0); ctx.lineTo(v1, s1); } else { ctx.moveTo(s0, v0); ctx.lineTo(s1, v1); }
+    };
+    let s0 = 0, v0 = value(0);
+    for (let s = 0.5; s <= n; s += 0.5) { const v = value(s); link(s0, v0, s, v, 14); s0 = s; v0 = v; }
+  } else {
+    const cell = Math.max(2.5, Math.sqrt(w * h / 60000));
+    contour(G.F, left - unit * 0.37, low - unit * 0.41, cell * unit, Math.ceil(w / cell) + 1, Math.ceil(h / cell) + 1, (p, q) => {
+      drawn++; ctx.moveTo(X(p[0]), Y(p[1])); ctx.lineTo(X(q[0]), Y(q[1]));
+    });
+  }
+  ctx.stroke();
+
+  ctx.font = "12px system-ui, sans-serif"; ctx.lineWidth = 3; ctx.strokeStyle = "#f6f8f5"; ctx.fillStyle = "#3f4c47";
+  const text = (t, x, y, align) => { ctx.textAlign = align; ctx.strokeText(t, x, y); ctx.fillText(t, x, y); };
+  const ax = Math.min(h - 6, Math.max(14, Y(0) + 15)), ay = Math.min(w - 6, Math.max(30, X(0) - 6));
+  for (let i = Math.ceil(left / step); i * step <= right; i++) if (i && X(i * step) > 14 && X(i * step) < w - 22) text(label(i * step), X(i * step), ax, "center");
+  for (let i = Math.ceil(low / step); i * step <= high; i++) if (i && Y(i * step) > 22 && Y(i * step) < h - 8) text(label(i * step), ay, Y(i * step) + 4, "right");
+  ctx.font = "italic 16px 'Cambria Math', Georgia, serif";
+  text("x", w - 10, Math.min(h - 8, Math.max(16, Y(0) - 8)), "center"); text("y", Math.min(w - 10, Math.max(12, X(0) + 11)), 15, "center");
+  $("none").hidden = drawn > 0;
+}
+
+// ───────── 3D: 마칭 테트라헤드라 + WebGL ─────────
+const TETRA = [[0, 5, 1, 6], [0, 1, 2, 6], [0, 2, 3, 6], [0, 3, 7, 6], [0, 7, 4, 6], [0, 4, 5, 6]];
+const CORNER = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+
+function surface(F, r, n) {          // [-r, r]³ 안의 F = 0을 삼각형들로
+  const m = n + 1, V = new Float64Array(m * m * m), s = 2 * r / n, out = [];
+  for (let k = 0, i = 0; k < m; k++) for (let j = 0; j < m; j++) for (let h = 0; h < m; h++, i++) {
+    const q = F(-r + h * s, -r + j * s, -r + k * s);
+    V[i] = q === 0 ? 1e-300 : q;
+  }
+  const off = CORNER.map(c => c[0] + m * (c[1] + m * c[2])), v = new Array(8), p = CORNER.map(() => [0, 0, 0]);
+  const cut = (a, b) => {
+    const P = p[a], Q = p[b];
+    const t = crossing(u => F(P[0] + (Q[0] - P[0]) * u, P[1] + (Q[1] - P[1]) * u, P[2] + (Q[2] - P[2]) * u), v[a], v[b]);
+    return t < 0 ? null : [P[0] + (Q[0] - P[0]) * t, P[1] + (Q[1] - P[1]) * t, P[2] + (Q[2] - P[2]) * t];
+  };
+  const add = (a, b, c) => { if (a && b && c) out.push(a, b, c); };
+  for (let k = 0; k < n; k++) for (let j = 0; j < n; j++) for (let h = 0; h < n; h++) {
+    const base = h + m * (j + m * k);
+    let plus = 0, bad = false;
+    for (let c = 0; c < 8; c++) { v[c] = V[base + off[c]]; if (v[c] > 0) plus++; if (!isFinite(v[c])) bad = true; }
+    if (bad || plus === 0 || plus === 8) continue;
+    for (let c = 0; c < 8; c++) { p[c][0] = -r + (h + CORNER[c][0]) * s; p[c][1] = -r + (j + CORNER[c][1]) * s; p[c][2] = -r + (k + CORNER[c][2]) * s; }
+    for (const T of TETRA) {
+      const up = T.filter(c => v[c] > 0), dn = T.filter(c => !(v[c] > 0));
+      if (up.length === 1) add(...dn.map(c => cut(up[0], c)));
+      else if (dn.length === 1) add(...up.map(c => cut(c, dn[0])));
+      else if (up.length === 2) {
+        const a = cut(up[0], dn[0]), b = cut(up[0], dn[1]), c = cut(up[1], dn[1]), e = cut(up[1], dn[0]);
+        add(a, b, c); add(a, c, e);
+      }
+    }
+  }
+  return out;
+}
+
+function fit3() {
+  G.r = 3;
+  for (const r of [10, 1, 100]) {
+    const points = surface(G.F, r, 30);
+    if (!points.length) continue;
+    let far = 0;
+    for (const p of points) far = Math.max(far, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]));
+    G.r = far < r * 0.93 ? far * 1.15 : r === 10 ? 3 : r;
+    return;
+  }
+}
+
+function buildMesh(n) {
+  const F = G.F, r = G.r, points = surface(F, r, n), h = r * 1e-4, data = new Float32Array(points.length * 6);
+  points.forEach(([x, y, z], i) => {
+    let a = F(x + h, y, z) - F(x - h, y, z), b = F(x, y + h, z) - F(x, y - h, z), c = F(x, y, z + h) - F(x, y, z - h);
+    const l = Math.hypot(a, b, c);
+    if (!(l > 0) || !isFinite(l)) { a = b = 0; c = 1; } else { a /= l; b /= l; c /= l; }
+    data.set([x / r, y / r, z / r, a, b, c], i * 6);
+  });
+  G.mesh = {data, count: points.length, fine: n > 30, fresh: true};
+}
+
+function startGL() {
+  gl = $("space").getContext("webgl", {antialias: true});
+  if (!gl) return false;
+  const shader = (type, source) => { const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s); return s; };
+  const program = gl.createProgram();
+  gl.attachShader(program, shader(gl.VERTEX_SHADER, `
+    attribute vec3 p, n; uniform mat3 turn; uniform vec2 zoom; varying vec3 normal; varying float height;
+    void main() { vec3 q = turn * p; normal = turn * n; height = p.z;
+      float w = 5.0 - q.z; gl_Position = vec4(q.xy * zoom * 5.0, -q.z * 0.4 * w, w); }`));
+  gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `
+    precision mediump float; varying vec3 normal; varying float height; uniform vec4 flat_;
+    void main() {
+      if (flat_.a > 0.0) { gl_FragColor = vec4(flat_.rgb, 1.0); return; }
+      vec3 m = normalize(normal); if (m.z < 0.0) m = -m;
+      float light = 0.42 + 0.58 * max(dot(m, normalize(vec3(-0.35, 0.55, 0.8))), 0.0);
+      vec3 base = mix(vec3(0.16, 0.45, 0.62), vec3(0.98, 0.62, 0.30), clamp(height * 0.5 + 0.5, 0.0, 1.0));
+      gl_FragColor = vec4(base * light + 0.12 * pow(max(m.z, 0.0), 30.0), 1.0); }`));
+  gl.linkProgram(program); gl.useProgram(program);
+  gl.my = {p: gl.getAttribLocation(program, "p"), n: gl.getAttribLocation(program, "n"), mesh: gl.createBuffer(), lines: gl.createBuffer()};
+  for (const u of ["turn", "zoom", "flat_"]) gl.my[u] = gl.getUniformLocation(program, u);
+  gl.enable(gl.DEPTH_TEST); gl.clearColor(0, 0, 0, 0);
+  const l = [], seg = (...v) => { for (let i = 0; i < 6; i += 3) l.push(v[i], v[i + 1], v[i + 2], 0, 0, 1); };
+  seg(-1, 0, 0, 1, 0, 0); seg(0, -1, 0, 0, 1, 0); seg(0, 0, -1, 0, 0, 1);
+  for (const a of [-1, 1]) for (const b of [-1, 1]) { seg(-1, a, b, 1, a, b); seg(a, -1, b, a, 1, b); seg(a, b, -1, a, b, 1); }
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.my.lines); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(l), gl.STATIC_DRAW);
+  return true;
+}
+
+function draw3() {
+  const [w, h, d] = prepare(plot);
+  $("space").hidden = false;
+  ctx.setTransform(d, 0, 0, d, 0, 0); ctx.fillStyle = "#f6f8f5"; ctx.fillRect(0, 0, w, h);
+  if (!gl && !startGL()) { $("none").textContent = "이 브라우저에서는 3D를 그릴 수 없습니다"; $("none").hidden = false; return; }
+  prepare($("space"));
+  if (!G.mesh) buildMesh(G.moving ? 26 : 52);
+  const cy = Math.cos(G.yaw), sy = Math.sin(G.yaw), cp = Math.cos(G.pitch), sp = Math.sin(G.pitch);
+  // 화면 오른쪽, 위, 앞 방향 (z축이 위)
+  const R = [[-sy, cy, 0], [-sp * cy, -sp * sy, cp], [cp * cy, cp * sy, sp]];
+  const k = 0.52, small = Math.min(w, h), zoom = [k * small / w, k * small / h], my = gl.my;
+  gl.viewport(0, 0, $("space").width, $("space").height); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.uniformMatrix3fv(my.turn, false, [R[0][0], R[1][0], R[2][0], R[0][1], R[1][1], R[2][1], R[0][2], R[1][2], R[2][2]]);
+  gl.uniform2fv(my.zoom, zoom);
+  const bind = buffer => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.enableVertexAttribArray(my.p); gl.vertexAttribPointer(my.p, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(my.n); gl.vertexAttribPointer(my.n, 3, gl.FLOAT, false, 24, 12);
+  };
+  bind(my.mesh);
+  if (G.mesh.fresh) { gl.bufferData(gl.ARRAY_BUFFER, G.mesh.data, gl.STATIC_DRAW); G.mesh.fresh = false; }
+  gl.uniform4f(my.flat_, 0, 0, 0, 0); gl.drawArrays(gl.TRIANGLES, 0, G.mesh.count);
+  bind(my.lines);
+  [[0.76, 0.2, 0.15], [0.12, 0.5, 0.25], [0.15, 0.3, 0.75]].forEach((c, i) => { gl.uniform4f(my.flat_, ...c, 1); gl.drawArrays(gl.LINES, i * 2, 2); });
+  gl.uniform4f(my.flat_, 0.72, 0.77, 0.74, 1); gl.drawArrays(gl.LINES, 6, 24);
+
+  // 축 이름과 눈금 숫자
+  const over = $("names"), o = over.getContext("2d");
+  prepare(over); o.setTransform(d, 0, 0, d, 0, 0); o.clearRect(0, 0, w, h);
+  const spot = p => { const q = R.map(a => a[0] * p[0] + a[1] * p[1] + a[2] * p[2]), s = 5 / (5 - q[2]);
+    return [w / 2 + q[0] * s * k * small / 2, h / 2 - q[1] * s * k * small / 2]; };
+  o.textAlign = "center"; o.textBaseline = "middle"; o.lineWidth = 3; o.strokeStyle = "#f6f8f5";
+  const write = (t, p, color, font) => { const [x, y] = spot(p); o.font = font; o.fillStyle = color; o.strokeText(t, x, y); o.fillText(t, x, y); };
+  const end = label(+G.r.toPrecision(2)), scale = +G.r.toPrecision(2) / G.r;
+  [["x", "#b5301f"], ["y", "#1c7a3c"], ["z", "#264db8"]].forEach(([name, color], i) => {
+    const at = t => [0, 1, 2].map(j => j === i ? t : 0);
+    write(name, at(1.24), color, "italic 18px 'Cambria Math', Georgia, serif");
+    write(end, at(scale * 1.04), color, "11px system-ui, sans-serif"); write("−" + end, at(-scale * 1.04), color, "11px system-ui, sans-serif");
+  });
+  $("none").hidden = G.mesh.count > 0;
+}
+
+function zoom(by, px, py) {
+  if (!G) return;
+  if (G.three) {
+    G.r = Math.min(1e4, Math.max(1e-3, G.r * by)); G.mesh = null; G.moving = true;
+    clearTimeout(settle); settle = setTimeout(() => { if (G) { G.moving = false; G.mesh = null; redraw(); } }, 160);
+  } else {
+    const w = plot.clientWidth, h = plot.clientHeight, unit = 2 * G.half / Math.min(w, h);
+    const next = Math.min(1e9, Math.max(1e-9, G.half * by)), change = unit * (1 - next / G.half);
+    if (px !== undefined) { G.cx += (px - w / 2) * change; G.cy -= (py - h / 2) * change; }
+    G.half = next;
+  }
+  redraw();
+}
+
+const fingers = new Map(), pad = $("stage");
+pad.addEventListener("pointerdown", e => { fingers.set(e.pointerId, [e.clientX, e.clientY]); pad.setPointerCapture(e.pointerId); });
+pad.addEventListener("pointermove", e => {
+  if (!G) return;
+  const box = pad.getBoundingClientRect(), old = fingers.get(e.pointerId);
+  if (!old) {
+    if (!G.three) {
+      const unit = 2 * G.half / Math.min(box.width, box.height), n = Math.max(0, Math.ceil(-Math.log10(unit)));
+      $("where").textContent = `(${(G.cx + (e.clientX - box.left - box.width / 2) * unit).toFixed(Math.min(n, 12))}, ${(G.cy - (e.clientY - box.top - box.height / 2) * unit).toFixed(Math.min(n, 12))})`;
+    }
+    return;
+  }
+  const dx = e.clientX - old[0], dy = e.clientY - old[1];
+  if (fingers.size === 2) {          // 두 손가락 확대
+    const other = [...fingers].find(([id]) => id !== e.pointerId)[1];
+    const before = Math.hypot(old[0] - other[0], old[1] - other[1]), after = Math.hypot(e.clientX - other[0], e.clientY - other[1]);
+    if (before > 10 && after > 10) zoom(before / after, (e.clientX + other[0]) / 2 - box.left, (e.clientY + other[1]) / 2 - box.top);
+  } else if (G.three) {
+    G.yaw -= dx * 0.01; G.pitch = Math.max(-1.55, Math.min(1.55, G.pitch + dy * 0.01));
+  } else {
+    const unit = 2 * G.half / Math.min(box.width, box.height); G.cx -= dx * unit; G.cy += dy * unit;
+  }
+  fingers.set(e.pointerId, [e.clientX, e.clientY]); redraw();
+});
+for (const type of ["pointerup", "pointercancel"]) pad.addEventListener(type, e => fingers.delete(e.pointerId));
+pad.addEventListener("pointerleave", () => { $("where").textContent = ""; });
+pad.addEventListener("wheel", e => { e.preventDefault(); const b = pad.getBoundingClientRect(); zoom(Math.exp(e.deltaY * 0.0015), e.clientX - b.left, e.clientY - b.top); }, {passive: false});
+$("in").addEventListener("click", () => zoom(1 / 1.4)); $("out").addEventListener("click", () => zoom(1.4));
+$("home").addEventListener("click", resetView);
+$("dim").addEventListener("click", () => { G.three = !G.three; $("where").textContent = ""; resetView(); });
+$("big").addEventListener("click", () => { $("big").textContent = $("graph").classList.toggle("big") ? "작게" : "크게"; redraw(); });
+new ResizeObserver(redraw).observe(pad);
+const wide = window.matchMedia("(min-width: 781px)");
+function place() { if (wide.matches) document.querySelector(".side").prepend($("graph")); else $("keys").before($("graph")); }
+wide.addEventListener("change", place); place();
+
 function show(r) {
+  $("none").textContent = "이 범위에는 그래프가 없습니다";
+  setGraph(r.graph);
   $("main").removeAttribute("style");
   $("main").className = r.error ? "error" : "";
   fill($("main"), r.error || (r.approx ? "≈ " : "") + r.main, r.math);
@@ -2094,7 +2574,7 @@ async function memory(sign) {
   const text = fresh && fresh !== "formula" ? "Ans" : expr.value.trim() || "Ans";   // 계산 직후에는 출력된 값을 더함
   const value = await calculate(text);
   if (value.error) return show(value);
-  if (value.raw === null) return show({error: "도함수는 메모리에 넣을 수 없습니다"});
+  if (value.raw === null) return show({error: "수가 아닌 결과는 메모리에 넣을 수 없습니다"});
   const old = vars.Ans;
   vars.Ans = value.raw;
   const sum = await calculate("M" + sign + "Ans");
