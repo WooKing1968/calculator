@@ -112,6 +112,10 @@ h2 { font-size: 16px; margin: 0; }
 .side code { font-family: var(--mono); color: var(--ink); }
 .head { display: flex; justify-content: space-between; align-items: baseline;
   border-bottom: 1px solid #b4bfc5; padding-bottom: 8px; }
+.head h2 { margin-right: auto; }
+.head button:hover { color: var(--ink); text-decoration: underline; }
+#told { font-size: 13px; color: #2f5d62; padding-top: 6px; overflow-wrap: anywhere; }
+#told:empty { display: none; }
 .head button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
 #history { list-style: none; margin: 0; padding: 0; max-height: 480px; overflow-y: auto; }
 #history button {
@@ -2296,7 +2300,9 @@ def calculate_json(text):
     <code>x^2+y^2=1</code>, <code>y=sin(x)</code>, <code>z=x^2-y^2</code>처럼 등호가 있으면 그래프를 그립니다.<br>
     <b>행렬</b>을 누르면 행렬 버튼이 나옵니다. <code>det([1,2;3,4])</code>처럼 바로 입력해도 됩니다.<br>
     <code>diff(x^3)</code>은 x에 대해 미분하고, <code>diff(x^3,2)</code>는 x=2에서의 미분계수를 구합니다.</p>
-    <div class="head"><h2>계산 기록</h2><button id="clear" type="button">비우기</button></div>
+    <div class="head"><h2>계산 기록</h2><button id="save" type="button">저장</button><button id="load" type="button">불러오기</button><button id="clear" type="button">비우기</button></div>
+    <input id="file" type="file" accept=".json,application/json" hidden>
+    <div id="told" role="status"></div>
     <div id="empty">계산한 식이 여기에 쌓입니다. 누르면 다시 불러옵니다.</div>
     <ul id="history"></ul>
   </section>
@@ -2923,19 +2929,138 @@ async function memory(sign) {
   paint();
 }
 
+// ───────── 계산 기록 ─────────
+const LIMIT = 1000;                   // 보관할 기록의 최대 개수
+let records = [];                     // 최신 것이 맨 앞: {at, expr, result, math}
+
 function remember(text, r) {
-  $("empty").hidden = true;
+  records.unshift({at: Date.now(), expr: text, result: (r.statement ? "" : r.approx ? "≈ " : "= ") + r.main, math: r.math || ""});
+  records.length = Math.min(records.length, LIMIT);
+  $("history").prepend(entry(records[0]));
+  if ($("history").children.length > LIMIT) $("history").lastChild.remove();
+  $("empty").hidden = true; $("told").textContent = "";
+}
+
+function entry(record) {
   const li = document.createElement("li"), b = document.createElement("button");
   const s = document.createElement("span"), v = document.createElement("strong");
-  b.type = "button"; s.textContent = text; fill(v, (r.statement ? "" : r.approx ? "≈ " : "= ") + r.main, r.math);
+  b.type = "button"; s.textContent = record.expr; fill(v, record.result, record.math);
+  b.title = new Date(record.at).toLocaleString("ko-KR");
   b.append(s, v); li.append(b);
   b.addEventListener("click", () => {
-    seq++; expr.value = text; fresh = false; expr.focus();
-    expr.setSelectionRange(text.length, text.length);
+    seq++; expr.value = record.expr; fresh = false; expr.focus();
+    expr.setSelectionRange(record.expr.length, record.expr.length);
   });
-  $("history").prepend(li);
-  if ($("history").children.length > 100) $("history").lastChild.remove();
+  return li;
 }
+
+function listRecords() {
+  $("history").replaceChildren(...records.map(entry));
+  $("empty").hidden = records.length > 0;
+}
+
+// 파일은 누가 고쳤을 수도 있으므로, 수식에서 허용한 태그와 속성만 남긴다.
+const MATH_TAGS = new Set(["math", "mrow", "mi", "mn", "mo", "mtext", "mspace", "mfrac", "msqrt", "mroot", "msup", "mtable", "mtr", "mtd"]);
+const MATH_MARKS = new Set(["display", "displaystyle", "form", "stretchy", "lspace", "rspace", "width"]);
+function safeMath(source) {
+  if (typeof source !== "string" || !source || source.length > 200000) return "";
+  const page = new DOMParser().parseFromString(source, "text/html"), root = page.body.firstElementChild;
+  if (!root || root.localName !== "math") return "";
+  for (const e of [root, ...root.querySelectorAll("*")]) {
+    if (!MATH_TAGS.has(e.localName) || e.namespaceURI !== "http://www.w3.org/1998/Math/MathML") return "";
+    for (const a of [...e.attributes]) if (!MATH_MARKS.has(a.name)) e.removeAttribute(a.name);
+  }
+  return root.outerHTML;
+}
+
+function tell(text) { $("told").textContent = text; }
+
+function saveRecords() {
+  const matrices = {};
+  for (const name of Object.keys(sheets)) matrices[name] = {...shape(sheets[name]), value: vars[name]};
+  const names = Object.keys(matrices).sort();
+  if (!records.length && !names.length) return tell("저장할 기록이나 행렬이 없습니다");
+  const now = new Date(), two = n => String(n).padStart(2, "0");
+  const name = `계산기록_${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}_${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}.json`;
+  const file = new Blob([JSON.stringify({type: "calculator-history", version: 1, records, matrices}, null, 1)], {type: "application/json"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(file); a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  tell(`기록 ${records.length}개${names.length ? "와 행렬 " + names.join(", ") : ""} → ${name}`);
+}
+
+function shape({rows, cols, text}) {  // 보이는 칸만
+  return {rows, cols, text: text.slice(0, rows).map(row => row.slice(0, cols))};
+}
+
+function readMatrices(source) {       // 파일의 행렬 중 올바른 것만
+  const out = {};
+  for (const name of ["A", "B", "C", "D"]) {
+    const m = source && source[name], ok = n => Number.isInteger(n) && n >= 1 && n <= 6;
+    if (!m || !ok(m.rows) || !ok(m.cols) || typeof m.value !== "string" || m.value.length > 1e6) continue;
+    const values = m.value.slice(2).split(";").map(row => row.split(","));
+    const number = /^-?([0-9a-f]+\/0*[1-9a-f][0-9a-f]*|0x[01]\.[0-9a-f]+p[-+]\d+)$/;
+    if (!m.value.startsWith("m:") || values.length !== m.rows || values.some(r => r.length !== m.cols || r.some(v => !number.test(v)))) continue;
+    if (!Array.isArray(m.text) || m.text.length !== m.rows
+        || m.text.some(r => !Array.isArray(r) || r.length !== m.cols || r.some(t => typeof t !== "string" || t.length > 1000))) continue;
+    out[name] = m;
+  }
+  return out;
+}
+
+function takeMatrices(found) {        // 넣은 행렬의 이름들. 이미 다른 행렬이 있으면 물어본다.
+  const names = Object.keys(found).filter(n => vars[n] !== found[n].value);
+  const taken = names.filter(n => n in vars);
+  const replace = taken.length && confirm(`행렬 ${taken.join(", ")}에 이미 다른 값이 있습니다. 파일에 있는 행렬로 바꿀까요?`);
+  const put = names.filter(n => !taken.includes(n) || replace);
+  for (const n of put) {
+    const {rows, cols, text, value} = found[n], full = blank().text;
+    text.forEach((row, i) => row.forEach((t, j) => { full[i][j] = t; }));
+    sheets[n] = {rows, cols, text: full}; vars[n] = value;
+  }
+  if (put.length && draft) { if (put.includes(editing)) edit(editing); else { collect(); layout(); } }
+  paint();
+  return put;
+}
+
+async function loadRecords(file) {
+  let found, matrices;
+  try {
+    if (file.size > 50e6) throw 0;
+    const data = JSON.parse(await file.text());
+    if (data.type !== "calculator-history" || !Array.isArray(data.records)) throw 0;
+    matrices = readMatrices(data.matrices);
+    found = data.records.filter(r => r && typeof r.expr === "string" && r.expr.length <= 1000 && typeof r.result === "string"
+        && r.result.length <= 100000 && Number.isFinite(r.at) && Math.abs(r.at) < 8e15)
+      .map(r => ({at: r.at, expr: r.expr, result: r.result, math: safeMath(r.math)}));
+  } catch { return tell("이 계산기에서 저장한 기록 파일이 아닙니다"); }
+  const key = r => r.at + " " + r.expr, have = new Set(records.map(key));
+  const added = found.filter(r => !have.has(key(r)) && have.add(key(r)));   // 이미 있는 기록은 건너뜀
+  const all = [...records, ...added].sort((a, b) => b.at - a.at);
+  records = all.slice(0, LIMIT);
+  listRecords();
+  const put = takeMatrices(matrices);
+  tell(`기록 ${added.length}개${put.length ? "와 행렬 " + put.join(", ") : ""}를 불러왔습니다` + (found.length > added.length ? ` (이미 있는 기록 ${found.length - added.length}개는 제외)` : "")
+    + (all.length > LIMIT ? `. 최근 ${LIMIT}개만 남깁니다` : ""));
+}
+
+$("save").addEventListener("click", saveRecords);
+$("load").addEventListener("click", async () => {
+  if (!window.showOpenFilePicker) return $("file").click();   // 시작 폴더를 정할 수 없는 브라우저
+  try {                               // 처음에는 다운로드 폴더, 그다음부터는 마지막에 고른 폴더
+    const [handle] = await showOpenFilePicker({id: "calculator-history", startIn: "downloads",
+      types: [{description: "계산 기록", accept: {"application/json": [".json"]}}]});
+    loadRecords(await handle.getFile());
+  } catch (err) {
+    if (err.name !== "AbortError") $("file").click();         // AbortError: 취소를 누름
+  }
+});
+$("file").addEventListener("change", () => {
+  const file = $("file").files[0];
+  $("file").value = "";               // 같은 파일을 다시 골라도 작동하도록
+  if (file) loadRecords(file);
+});
 
 // ───────── 행렬 입력 ─────────
 const sheets = {};                    // 이름 → {rows, cols, text: [[...]]} 칸에 적은 글자 그대로
@@ -3040,7 +3165,7 @@ $("wheel").addEventListener("click", () => {
   $("wheel").textContent = "휠 이론 " + (wheel ? "켜짐" : "꺼짐");
   expr.focus();
 });
-$("clear").addEventListener("click", () => { $("history").replaceChildren(); $("empty").hidden = false; });
+$("clear").addEventListener("click", () => { records = []; listRecords(); tell(""); });
 
 expr.addEventListener("keydown", e => {
   if (e.isComposing) return;
