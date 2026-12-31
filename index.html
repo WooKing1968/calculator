@@ -6,11 +6,14 @@
 <title>공학용 계산기</title>
 <link rel="icon" href="data:,">
 <style>
+/* 고정폭 글꼴에서는 √가 ƒ처럼 보여서, 근호만 다른 글꼴로 */
+@font-face { font-family: Root; unicode-range: U+221A-221C;
+  src: local("Malgun Gothic"), local("Segoe UI Symbol"), local("Apple SD Gothic Neo"), local("Arial Unicode MS"), local("DejaVu Sans"); }
 :root {
   --page: #d9dfe2; --ink: #1b2226; --muted: #55636b;
   --body: #262e33; --lcd: #cbd8c4; --lcd-line: #a9b9a2; --lcd-ink: #17201a; --lcd-muted: #48584a;
   --fn: #3b464d; --num: #eef1f2; --op: #b9c4ca; --go: #e2673a; --second: #f0c04c;
-  --mono: ui-monospace, "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
+  --mono: Root, ui-monospace, "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
 }
 * { box-sizing: border-box; }
 body {
@@ -25,9 +28,10 @@ main {
 .lcd { background: var(--lcd); color: var(--lcd-ink); border-radius: 8px; padding: 12px 14px; }
 .status { display: flex; gap: 12px; font-size: 13px; color: var(--lcd-muted); min-height: 20px; }
 .status b { color: var(--lcd-ink); }
-#wheel { margin-left: auto; border: 1px solid var(--lcd-muted); border-radius: 5px; background: none;
+#matrix { margin-left: auto; }
+#wheel, #matrix { border: 1px solid var(--lcd-muted); border-radius: 5px; background: none;
   color: inherit; font: inherit; padding: 2px 9px; cursor: pointer; }
-#wheel[aria-pressed=true] { background: var(--lcd-ink); color: var(--lcd); }
+#wheel[aria-pressed=true], #matrix[aria-pressed=true] { background: var(--lcd-ink); color: var(--lcd); }
 .label { font-size: 13px; color: var(--lcd-muted); }
 #expr {
   width: 100%; border: 0; outline: 0; background: transparent; color: inherit;
@@ -73,6 +77,30 @@ math { font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", math, 
 .keys .num { background: var(--num); color: var(--ink); font-size: 19px; font-weight: 600; }
 .keys .op { background: var(--op); color: var(--ink); font-size: 19px; }
 .keys .go { background: var(--go); color: #1d0d06; font-size: 22px; font-weight: 700; }
+.keys .go[aria-disabled=true] { opacity: .35; cursor: default; }
+.keys .mat { background: #2f5d62; }
+.keys .mat.stored { background: #8fd0c4; color: var(--ink); font-weight: 700; }
+.keys .small { font: 13px/1.2 inherit; font-family: inherit; white-space: pre-line; }
+#editor { background: #e9efe9; border-radius: 8px; padding: 12px; margin-top: 12px; }
+#editor[hidden] { display: none; }
+#tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+#editor button { border: 0; border-radius: 6px; padding: 8px 10px; font: inherit; font-size: 14px; background: #c6d3cd; color: var(--ink); cursor: pointer; }
+#tabs button { color: #66756f; }
+#tabs button.stored { color: var(--ink); font-weight: 600; }
+#tabs button[aria-pressed=true] { background: #2f5d62; color: #fff; }
+.sizes { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 12px 0 10px; font-size: 14px; }
+.sizes strong { margin-right: auto; font-size: 16px; }
+.sizes button { min-width: 34px; }
+.sizes output { min-width: 14px; text-align: center; font-weight: 600; }
+#cells { display: grid; gap: 6px; }
+#cells input { width: 100%; min-width: 0; height: 38px; border: 1px solid #a9b9b1; border-radius: 6px; background: #fff; color: var(--ink);
+  font: 17px var(--mono); text-align: center; padding: 0 4px; outline: 0; }
+#cells input:focus { border-color: #2f5d62; box-shadow: 0 0 0 2px #2f5d6255; }
+#cells input.wrong { border-color: #c0361b; background: #fbe9e4; }
+#wrong { color: #9c2413; font-size: 14px; min-height: 20px; margin: 6px 0; }
+.done { display: flex; gap: 6px; }
+.done button:first-child { margin-right: auto; }
+#editor #store { background: var(--go); color: #1d0d06; font-weight: 700; padding: 8px 20px; }
 .keys .second { color: var(--second); }
 .keys .second[aria-pressed=true] { background: var(--second); color: var(--ink); }
 .keys button:hover { filter: brightness(1.1); }
@@ -100,6 +128,8 @@ h2 { font-size: 16px; margin: 0; }
   .calc { padding: 12px; }
   #main { font-size: 23px; }
   .keys button { font-size: 14px; }
+  .calc:has(#editor:not([hidden])) > .lcd, .calc:has(#editor:not([hidden])) > #graph { display: none; }
+  #editor { margin-top: 0; }
 }
 </style>
 </head>
@@ -146,6 +176,37 @@ INF, BOTTOM = Wheel("∞"), Wheel("⊥")
 WHEEL = {"∞": INF, "⊥": BOTTOM}
 
 
+class Matrix:
+    """행렬. 성분은 Fraction(정확값)이나 float(근삿값)."""
+
+    def __init__(self, rows):
+        if len({len(row) for row in rows}) != 1:
+            raise CalcError("행렬의 각 행에 있는 수의 개수가 같아야 합니다")
+        if not all(isinstance(x, (Fraction, float)) for row in rows for x in row):
+            raise CalcError("행렬의 성분에는 수만 넣을 수 있습니다")
+        if max(len(rows), len(rows[0])) > MAX_SIZE:
+            raise CalcError(f"행렬은 {MAX_SIZE}×{MAX_SIZE}까지 계산합니다")
+        self.rows = [[Fraction(x) if isinstance(x, Fraction) else x for x in row] for row in rows]
+        self.height, self.width = len(rows), len(rows[0])
+
+    @property
+    def size(self):
+        return f"{self.height}×{self.width}"
+
+    @property
+    def is_exact(self):
+        return all(isinstance(x, Fraction) for row in self.rows for x in row)
+
+    def map(self, fn):
+        return Matrix([[fn(x) for x in row] for row in self.rows])
+
+    def __neg__(self):
+        return self.map(lambda x: -x)
+
+
+MAX_SIZE = 10
+
+
 def is_int(x):
     return isinstance(x, Fraction) and x.denominator == 1
 
@@ -160,6 +221,8 @@ def check(x):
     """너무 큰 값, 무한대, NaN을 걸러 낸다."""
     if isinstance(x, (Wheel, View, tuple)):
         return x
+    if isinstance(x, Matrix):
+        return x.map(check)
     if isinstance(x, Fraction):
         limit = MAX_INT_BITS if x.denominator == 1 else MAX_BITS
         if max(x.numerator.bit_length(), x.denominator.bit_length()) > limit:
@@ -221,7 +284,147 @@ def wheel_calc(op, a, b):
     return a + b if op == "+" else a - b
 
 
+def identity(n):
+    return Matrix([[Fraction(int(i == j)) for j in range(n)] for i in range(n)])
+
+
+def matrix_product(a, b):
+    if a.width != b.height:
+        raise CalcError(f"{a.size} 행렬과 {b.size} 행렬은 곱할 수 없습니다. 앞의 열 수와 뒤의 행 수가 같아야 합니다")
+    columns = list(zip(*b.rows))
+    return Matrix([[sum((x * y for x, y in zip(row, column)), Fraction(0)) for column in columns] for row in a.rows])
+
+
+def need_square(a, name):
+    if a.height != a.width:
+        raise CalcError(f"{name} 정사각행렬에서만 구할 수 있습니다. ({a.size} 행렬)")
+
+
+def eliminate(a, extra=None):
+    """기약행사다리꼴로 소거한다. (행렬식, 계수, 함께 변형한 extra의 행들)을 돌려준다."""
+    rows = [row[:] for row in a.rows]
+    other = [row[:] for row in extra.rows] if extra else [[] for _ in rows]
+    largest = max(abs(x) for row in rows for x in row)
+    zero = 0 if a.is_exact else float(largest) * 1e-13  # 근삿값이면 이보다 작은 값은 0으로 본다
+    det, rank = Fraction(1), 0
+    for column in range(a.width):
+        candidates = range(rank, a.height)
+        if not candidates:
+            break
+        pivot = next((i for i in candidates if rows[i][column] != 0), rank) if a.is_exact \
+            else max(candidates, key=lambda i: abs(rows[i][column]))
+        if abs(rows[pivot][column]) <= zero:
+            det = Fraction(0)
+            continue
+        if pivot != rank:
+            rows[pivot], rows[rank] = rows[rank], rows[pivot]
+            other[pivot], other[rank] = other[rank], other[pivot]
+            det = -det
+        p = rows[rank][column]
+        det = det * p
+        rows[rank] = [x / p for x in rows[rank]]
+        other[rank] = [x / p for x in other[rank]]
+        for i in range(a.height):
+            k = rows[i][column]
+            if i != rank and k != 0:
+                rows[i] = [x - k * y for x, y in zip(rows[i], rows[rank])]
+                other[i] = [x - k * y for x, y in zip(other[i], other[rank])]
+        rank += 1
+    return det, rank, other
+
+
+def determinant(a):
+    need_square(a, "행렬식은")
+    return eliminate(a)[0]
+
+
+def inverse_matrix(a):
+    need_square(a, "역행렬은")
+    det, _, rows = eliminate(a, identity(a.height))
+    if det == 0:
+        raise CalcError("det = 0이므로 역행렬이 없습니다")
+    return Matrix(rows)
+
+
+def transpose(a):
+    return Matrix([list(column) for column in zip(*a.rows)])
+
+
+def trace(a):
+    need_square(a, "대각합은")
+    return sum((a.rows[i][i] for i in range(a.height)), Fraction(0))
+
+
+def adjugate(a):
+    """수반행렬: 여인수 행렬의 전치."""
+    need_square(a, "수반행렬은")
+    n = a.height
+    if n == 1:
+        return identity(1)
+
+    def cofactor(i, j):
+        minor = Matrix([row[:j] + row[j + 1:] for k, row in enumerate(a.rows) if k != i])
+        return determinant(minor) * (-1) ** (i + j)
+    return Matrix([[cofactor(j, i) for j in range(n)] for i in range(n)])
+
+
+def matrix_calc(op, a, b):
+    left, right = isinstance(a, Matrix), isinstance(b, Matrix)
+    if op in "+-":
+        if not (left and right):
+            raise CalcError("행렬과 수는 더하거나 뺄 수 없습니다")
+        if (a.height, a.width) != (b.height, b.width):
+            raise CalcError(f"크기가 다른 행렬은 더하거나 뺄 수 없습니다. ({a.size}, {b.size})")
+        sign = 1 if op == "+" else -1
+        return Matrix([[x + sign * y for x, y in zip(p, q)] for p, q in zip(a.rows, b.rows)])
+    if op == "*":
+        if left and right:
+            return matrix_product(a, b)
+        return a.map(lambda x: x * b) if left else b.map(lambda x: a * x)
+    if right:
+        raise CalcError("행렬로 나눌 수 없습니다. A×inv(B)처럼 역행렬을 곱하세요" if op == "/"
+                        else "지수에는 행렬을 넣을 수 없습니다")
+    if op == "/":
+        return a.map(lambda x: divide(x, b))
+    need_square(a, "거듭제곱은")
+    n = need_int(b, "행렬의 지수")
+    if n < 0:
+        a, n = inverse_matrix(a), -n
+    if n > 1_000_000:
+        raise CalcError("행렬의 지수가 너무 큽니다")
+    result = identity(a.height)
+    while n:
+        if n & 1:
+            result = check(matrix_product(result, a))
+        n >>= 1
+        if n:
+            a = check(matrix_product(a, a))
+            if any(size(x) > MAX_BITS for row in a.rows for x in row):
+                raise CalcError("결과가 너무 큽니다")
+    return result
+
+
+def identity_matrix(n):
+    n = need_int(n, "I")
+    if not 1 <= n <= MAX_SIZE:
+        raise CalcError(f"I(n)의 n은 1부터 {MAX_SIZE}까지입니다")
+    return identity(n)
+
+
+MATRIX_FUNCTIONS = {
+    "det": determinant,
+    "inv": inverse_matrix,
+    "trans": transpose,
+    "rank": lambda a: Fraction(eliminate(a)[1]),
+    "tr": trace,
+    "adj": adjugate,
+}
+MATRIX_NAMES = ("A", "B", "C", "D")
+
+
 def calc(op, a, b, wheel):
+    if isinstance(a, Matrix) or isinstance(b, Matrix):
+        return matrix_calc(op, a, b)
     if wheel:
         return wheel_calc(op, a, b)
     if op == "^":
@@ -602,6 +805,15 @@ def hyperbolic(name, x):
     return getattr(math, name)(x)
 
 
+def only_matrix(name, fn):
+    def call(a):
+        if not isinstance(a, Matrix):
+            raise CalcError(f"{name}에는 행렬을 넣어야 합니다. 예: {name}([1,2;3,4])")
+        return fn(a)
+    call.takes_matrix = True
+    return call
+
+
 # 이름: (함수, 최소 인수 개수, 최대 인수 개수). 새 함수는 여기에 한 줄 추가하면 된다.
 FUNCTIONS = {
     "ln": (ln, 1, 1),
@@ -620,6 +832,8 @@ FUNCTIONS = {
     "cfrac": (lambda *a: AsCFrac(a[0]) if len(a) == 1 else from_cfrac(*a), 1, 500),
     "gcd": (gcd, 1, 50),
     "lcm": (lcm, 1, 50),
+    "I": (identity_matrix, 1, 1),
+    **{name: (only_matrix(name, fn), 1, 1) for name, fn in MATRIX_FUNCTIONS.items()},
     "mod": (modulo, 2, 2),
     "moq": (quotient, 2, 2),
     "invmod": (solve_congruence, 2, 3),
@@ -632,12 +846,12 @@ CONSTANTS = {"pi": math.pi, "π": math.pi, "e": math.e}
 
 # ─────────────────────────────── 2. 수식 해석기 ──────────────────────────────
 
-NAMES = sorted([*FUNCTIONS, *TRIG, *INVERSE_TRIG, *HYPERBOLIC, *CONSTANTS, *WHEEL, "Ans", "M", "diff", "x", "y", "z"],
+NAMES = sorted([*FUNCTIONS, *TRIG, *INVERSE_TRIG, *HYPERBOLIC, *CONSTANTS, *WHEEL, "Ans", "M", "diff", "x", "y", "z", *MATRIX_NAMES],
                key=len, reverse=True)
 TOKEN = re.compile(
     r"\s*(?:(?P<num>(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:E[+-]?[0-9]+)?)"
     r"|(?P<name>" + "|".join(NAMES) + r")"
-    r"|(?P<op>[-+*/^!%(),√]))")
+    r"|(?P<op>[-+*/^!%(),√;\[\]]))")
 SYMBOLS = str.maketrans({"×": "*", "·": "*", "÷": "/", "−": "-", "–": "-"})
 
 
@@ -689,6 +903,8 @@ class Parser:
             for x in args:
                 if isinstance(x, View):
                     raise CalcError(x.ERROR)
+            if fn is not calc and not hasattr(fn, "takes_matrix") and any(isinstance(x, Matrix) for x in args):
+                raise CalcError("이 계산에는 행렬을 넣을 수 없습니다")
             if fn is not calc and any(isinstance(x, Wheel) for x in args):
                 raise CalcError("∞와 ⊥는 사칙연산과 정수 거듭제곱에만 쓸 수 있습니다")
             return check(fn(*args))
@@ -725,7 +941,7 @@ class Parser:
             op = self.accept("*", "/")
             if op:
                 other = self.unary()
-            elif kind == "name" or (kind == "op" and text in "(√"):
+            elif kind == "name" or (kind == "op" and text in "(√["):
                 op, other = "*", self.power()  # 2π, 3sin(30), (1+2)(3+4)
             else:
                 return value
@@ -775,9 +991,15 @@ class Parser:
             return value
         if kind == "op" and text == "√":
             return self.run(pos, sqrt, self.primary())
+        if kind == "op" and text == "[":
+            return self.matrix(pos)
         if kind == "name":
             if text in CONSTANTS:
                 return CONSTANTS[text]
+            if text in MATRIX_NAMES:
+                if text not in self.variables:
+                    raise CalcError(f"행렬 {text}가 비어 있습니다. 행렬 모드에서 {text}를 눌러 입력하세요", pos)
+                return self.variables[text]
             if text in LETTERS:
                 raise CalcError("문자는 diff(x^3)이나 y=x^2 같은 식에서만 쓸 수 있습니다", pos)
             if text in WHEEL or text in ("Ans", "M"):
@@ -790,6 +1012,23 @@ class Parser:
         if kind == "end":
             raise CalcError("수식이 끝나지 않았습니다", pos)
         raise CalcError(f"'{text}' 앞에 값이 필요합니다", pos)
+
+    def matrix(self, pos):
+        """[1,2;3,4] 꼴의 행렬. 쉼표는 열, 세미콜론은 행을 나눈다."""
+        rows = [[]]
+        while True:
+            rows[-1].append(self.expression())
+            if self.accept(";"):
+                rows.append([])
+            elif not self.accept(","):
+                break
+        if not self.accept("]") and self.token[0] != "end":
+            raise CalcError("닫는 대괄호 ]가 필요합니다", self.token[2])
+        try:
+            return Matrix(rows)
+        except CalcError as err:
+            err.pos = pos
+            raise
 
     def differentiate(self, pos):
         """diff(f)는 도함수, diff(f, a)는 x = a에서의 미분계수."""
@@ -856,7 +1095,7 @@ class SurdParser(Parser):
         return value
 
     def run(self, pos, fn, *args):
-        if any(isinstance(x, (float, Wheel)) for x in args):
+        if any(isinstance(x, (float, Wheel, Matrix)) for x in args):
             raise NotSurd
         if any(isinstance(x, Surd) for x in args):
             if fn is not calc:
@@ -1210,7 +1449,7 @@ def s_text(n):
         if e == 1:
             return base
         if e == HALF:
-            return "√" + base
+            return f"sqrt({s_text(b)})"
         small = is_bare(e) and (isinstance(e, Fraction) or e[0] == "s")
         return f"{base}^{s_text(e)}" if small else f"{base}^({s_text(e)})"
 
@@ -1237,7 +1476,7 @@ def row(*parts):
 
 
 def parens(inner, left="(", right=")"):
-    tall = "true" if "<mfrac" in inner else "false"  # 분수가 들어 있을 때만 괄호를 키움
+    tall = "true" if "<mfrac" in inner or "<mtable" in inner else "false"  # 분수나 행렬이 들어 있을 때만 괄호를 키움
     style = f'stretchy="{tall}" lspace="0" rspace="0"'
     return row(f'<mo form="prefix" {style}>{left}</mo>', inner, f'<mo form="postfix" {style}>{right}</mo>')
 
@@ -1374,6 +1613,8 @@ class SymbolParser(Parser):
             self.i += 1
             return ("s", "π" if text == "pi" else text)
         value = super().primary()
+        if isinstance(value, Matrix):
+            raise CalcError("이 식에는 행렬을 넣을 수 없습니다", pos)
         if isinstance(value, float) and self.graph:
             return Fraction(value)
         if isinstance(value, float):
@@ -1842,12 +2083,48 @@ def describe_cfrac(view):
 DEFER_BITS = 300_000    # 이보다 큰 정수(약 9만 자리)는 근삿값을 먼저 보내고 정확값은 나중에 구한다
 
 
+def number_text(x):
+    """행렬의 성분 하나를 (짧은 표시, 다시 입력할 수 있는 글자, 근삿값인지)로."""
+    if isinstance(x, float):
+        text = decimal_text(Decimal(x), 10)
+        return text, repr(x).replace("e", "E"), True
+    text = str(x)
+    if len(text) <= 24:
+        return text, text, False
+    return decimal_text(to_decimal(x.numerator) / to_decimal(x.denominator), 8), text, True
+
+
+def describe_matrix(a):
+    cells = [[number_text(x) for x in row] for row in a.rows]
+    approx = any(c[2] for row in cells for c in row)
+    line = "[" + ";".join(",".join(c[1] for c in row) for row in cells) + "]"
+
+    def cell(x, shown):
+        if isinstance(x, Fraction) and len(str(x)) <= 24:
+            return s_math(x)
+        return f"<mtext>{shown[0]}</mtext>"
+    table = "<mtable>" + "".join(
+        "<mtr>" + "".join(f"<mtd>{cell(x, c)}</mtd>" for x, c in zip(row, shown)) + "</mtr>"
+        for row, shown in zip(a.rows, cells)) + "</mtable>"
+    out = {"raw": "m:" + ";".join(",".join(x.hex() if isinstance(x, float) else f"{x.numerator:x}/{x.denominator:x}"
+                                          for x in row) for row in a.rows),
+           "approx": approx, "statement": True, "matrix": [a.height, a.width],
+           "main": "[" + "; ".join(", ".join(c[0] for c in row) for row in cells) + "]",
+           "math": math_element("<mo>≈</mo>" if approx else "", parens(table)),
+           "details": [["크기", f"{a.size} 행렬"]]}
+    if len(line) <= 20_000:
+        out["details"].append(["한 줄 식", line])
+    return out
+
+
 def describe(x):
     """계산 결과를 화면에 보낼 형태로 바꾼다."""
     if isinstance(x, InBase):
         return describe_base(x)
     if isinstance(x, AsCFrac):
         return describe_cfrac(x)
+    if isinstance(x, Matrix):
+        return describe_matrix(x)
     if isinstance(x, Graph):
         return describe_graph(x)
     if isinstance(x, Derivative):
@@ -1937,6 +2214,9 @@ def restore(raw):
     if raw in WHEEL:
         return WHEEL[raw]
     try:
+        if raw.startswith("m:"):
+            return Matrix([[Fraction(*(int(n, 16) for n in x.split("/"))) if "/" in x else check(float.fromhex(x))
+                            for x in row.split(",")] for row in raw[2:].split(";")])
         if re.fullmatch(r"-?[0-9a-f]+/[0-9a-f]+", raw):
             n, d = raw.split("/")
             return check(Fraction(int(n, 16), int(d, 16)))
@@ -1954,7 +2234,7 @@ def handle_calc(data):
             raise CalcError("요청 형식이 올바르지 않습니다")
         stored = data.get("vars")
         stored = stored if isinstance(stored, dict) else {}
-        variables = {k: restore(stored[k]) for k in ("Ans", "M") if k in stored and k in data["expr"]}
+        variables = {k: restore(stored[k]) for k in ("Ans", "M", *MATRIX_NAMES) if k in stored and k in data["expr"]}
         return describe(evaluate(data["expr"], data.get("mode", "DEG"), variables,
                                  data.get("wheel") is True))
     except CalcError as err:
@@ -1970,6 +2250,7 @@ def calculate_json(text):
   <section class="calc" aria-label="계산기">
     <div class="lcd">
       <div class="status"><b id="mode">DEG</b><span id="mem"></span>
+        <button id="matrix" type="button" aria-pressed="false">행렬</button>
         <button id="wheel" type="button" aria-pressed="false">휠 이론 꺼짐</button></div>
       <label class="label" for="expr">입력</label>
       <input id="expr" inputmode="none" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="1000" autofocus>
@@ -1978,6 +2259,16 @@ def calculate_json(text):
         <div id="main" style="font-size:18px">파이썬을 불러오는 중…</div>
         <dl id="details"></dl>
       </div>
+    </div>
+    <div id="editor" hidden aria-label="행렬 입력">
+      <div id="tabs"></div>
+      <div class="sizes"><strong id="which"></strong>
+        <button type="button" data-size="rows,-1" aria-label="행 줄이기">−</button><output id="rows"></output>행<button type="button" data-size="rows,1" aria-label="행 늘리기">+</button>
+        <button type="button" data-size="cols,-1" aria-label="열 줄이기">−</button><output id="cols"></output>열<button type="button" data-size="cols,1" aria-label="열 늘리기">+</button>
+      </div>
+      <div id="cells"></div>
+      <div id="wrong" role="alert"></div>
+      <div class="done"><button id="wipe" type="button">모두 지우기</button><button id="cancel" type="button">취소</button><button id="store" type="button">저장</button></div>
     </div>
     <div id="graph" hidden>
       <div id="stage">
@@ -2003,6 +2294,7 @@ def calculate_json(text):
     <code>invmod(3,7)</code>은 3x ≡ 1 (mod 7)을, <code>invmod(3,4,7)</code>은 3x ≡ 4 (mod 7)을 풉니다.<br>
     <code>cfrac(415/93)</code>은 연분수로 바꾸고, <code>cfrac(4,2,6,7)</code>은 연분수를 계산합니다.<br>
     <code>x^2+y^2=1</code>, <code>y=sin(x)</code>, <code>z=x^2-y^2</code>처럼 등호가 있으면 그래프를 그립니다.<br>
+    <b>행렬</b>을 누르면 행렬 버튼이 나옵니다. <code>det([1,2;3,4])</code>처럼 바로 입력해도 됩니다.<br>
     <code>diff(x^3)</code>은 x에 대해 미분하고, <code>diff(x^3,2)</code>는 x=2에서의 미분계수를 구합니다.</p>
     <div class="head"><h2>계산 기록</h2><button id="clear" type="button">비우기</button></div>
     <div id="empty">계산한 식이 여기에 쌓입니다. 누르면 다시 불러옵니다.</div>
@@ -2020,7 +2312,7 @@ let wheel = false, mode = 0, second = false, fresh = false, seq = 0;
 const KEYS = [
   ["2nd","@second","second"], ["DEG","@mode"], ["◀","@left"], ["▶","@right"], ["⌫","@back"], ["AC","@clear"],
   ["sin","sin(","","sin⁻¹","asin("], ["cos","cos(","","cos⁻¹","acos("], ["tan","tan(","","tan⁻¹","atan("],
-  ["ln","ln(","","eˣ","e^("], ["log","log(","","10ˣ","10^("], ["√","√(","","∛","cbrt("],
+  ["ln","ln(","","eˣ","e^("], ["log","log(","","10ˣ","10^("], ["√","sqrt(","","∛","cbrt("],
   ["sinh","sinh(","","sinh⁻¹","asinh("], ["cosh","cosh(","","cosh⁻¹","acosh("], ["tanh","tanh(","","tanh⁻¹","atanh("],
   ["x²","^2","","x³","^3"], ["xʸ","^","","ʸ√x","root("], ["x⁻¹","^(-1)","","mod⁻¹","invmod("],
   ["nCr","nCr(","","base","base("], ["nPr","nPr(","","nDay","nDay("], ["gcd","gcd(","","cfrac","cfrac("], ["lcm","lcm(","","diff","diff("], ["mod","mod(","","moq","moq("], ["⌊x⌋","floor(","","⌈x⌉","ceil("],
@@ -2030,26 +2322,45 @@ const KEYS = [
   ["EXP","E","","x","x"], ["1","1","num"], ["2","2","num"], ["3","3","num"], ["−","-","op"], ["M−","@m-"],
   ["Ans","Ans"], ["0","0","num"], [".",".","num"], ["=","@equals","go"], ["+","+","op"], ["M+","@m+"],
 ];
+// 행렬 모드에서 바뀌는 버튼: 자리 번호 → [표시, 입력할 글자]
+const MATRIX_KEYS = {
+  6: ["A", "@A"], 7: ["B", "@B"], 8: ["C", "@C"], 9: ["D", "@D"], 10: ["행렬\n입력", "@edit"], 11: ["I", "I("],
+  18: ["det", "det("], 19: ["A⁻¹", "inv("], 20: ["Aᵀ", "trans("], 21: ["rank", "rank("], 22: ["tr", "tr("], 23: ["adj", "adj("],
+};
+let matrixMode = false, cell = null;  // cell: 지금 입력 중인 행렬 칸 (없으면 null)
+function keyAt(i) {                   // 지금 이 자리의 [표시, 입력할 글자]
+  const k = KEYS[i];
+  return matrixMode && MATRIX_KEYS[i] || (second && k[4] ? [k[3], k[4]] : k);
+}
 const NAMES = {"⌫":"한 칸 지우기", "◀":"커서 왼쪽", "▶":"커서 오른쪽", "AC":"전체 지우기", "=":"계산"};
 
-const buttons = KEYS.map(k => {
+const buttons = KEYS.map((k, i) => {
   const b = document.createElement("button");
   b.type = "button"; b.textContent = k[0]; b.className = k[2] || "";
   if (NAMES[k[0]]) b.setAttribute("aria-label", NAMES[k[0]]);
   b.addEventListener("mousedown", e => e.preventDefault());   // 입력창의 커서 유지
-  b.addEventListener("click", () => press(second && k[4] ? k[4] : k[1]));
+  b.addEventListener("click", () => press(keyAt(i)[1]));
   $("keys").append(b);
   return b;
 });
 
 function paint() {
-  buttons.forEach((b, i) => { if (KEYS[i][3]) b.textContent = second ? KEYS[i][3] : KEYS[i][0]; });
+  buttons.forEach((b, i) => {
+    const special = matrixMode && MATRIX_KEYS[i];
+    if (KEYS[i][3] || MATRIX_KEYS[i]) b.textContent = keyAt(i)[0];
+    if (!MATRIX_KEYS[i]) return;
+    b.classList.toggle("mat", !!special);
+    b.classList.toggle("small", !!special && special[1] === "@edit");
+    b.classList.toggle("stored", !!special && special[1].length === 2 && special[0] in vars);
+  });
+  $("matrix").setAttribute("aria-pressed", matrixMode);
   buttons[0].setAttribute("aria-pressed", second);
   buttons[1].textContent = $("mode").textContent = MODES[mode];
   $("mem").textContent = vars.M ? "M" : "";
 }
 
 function insert(text) {
+  if (cell) return cell.setRangeText(text, cell.selectionStart, cell.selectionEnd, "end");
   if (fresh) {                       // 계산 직후: 연산자면 Ans에 이어서, 아니면 새 식
     expr.value = fresh !== "formula" && /^[-+*/×÷^!%]/.test(text) ? "Ans" : "";
     expr.setSelectionRange(expr.value.length, expr.value.length);
@@ -2058,9 +2369,24 @@ function insert(text) {
   expr.setRangeText(text, expr.selectionStart, expr.selectionEnd, "end");
 }
 
+function step2cell(step) {            // 칸의 끝에서 ◀ ▶를 누르면 옆 칸으로. 옮겼으면 true
+  const {selectionStart: a, selectionEnd: b, value} = cell, whole = a === 0 && b === value.length;
+  if (!whole && (step > 0 ? a < value.length : b > 0)) return false;
+  const all = [...$("cells").children], to = all[all.indexOf(cell) + step];
+  if (to) to.focus();
+  return true;
+}
+
+function setCell(c) {                 // 행렬 칸에 입력하는 동안에는 = 버튼을 쓰지 않음
+  cell = c;
+  document.querySelector(".keys .go").setAttribute("aria-disabled", !!c);
+}
+
 function move(step) {
-  const p = Math.max(0, Math.min(expr.value.length, expr.selectionStart + step));
-  expr.setSelectionRange(p, p); fresh = false;
+  if (cell && step2cell(step)) return;
+  const field = cell || expr;
+  const p = Math.max(0, Math.min(field.value.length, field.selectionStart + step));
+  field.setSelectionRange(p, p); fresh = false;
 }
 
 function clearAll() {
@@ -2068,7 +2394,18 @@ function clearAll() {
 }
 
 function press(key) {
-  expr.focus();
+  (cell || expr).focus();
+  if (/^@[A-D]$/.test(key)) {         // 저장된 행렬은 식에 넣고, 비어 있으면 입력 표를 엶
+    const name = key[1];
+    if (!$("editor").hidden) {        // 표가 열려 있을 때는 그 행렬로 옮겨 감
+      if (name !== editing) keep().then(ok => { if (ok) edit(name); });
+      return;
+    }
+    return name in vars ? insert(name) : edit(name);
+  }
+  if (key === "@edit") return $("editor").hidden ? edit(editing) : keep().then(ok => { if (ok) close(); });
+  if (cell && key === "@clear") { cell.value = ""; return; }
+  if (cell && key === "@equals") return;
   if (key === "@second") { second = !second; return paint(); }
   if (key === "@mode") { mode = (mode + 1) % 3; return paint(); }
   if (key === "@left") return move(-1);
@@ -2079,12 +2416,13 @@ function press(key) {
   if (key === "@m+" || key === "@m-") return memory(key[2]);
   if (key === "@back") {
     fresh = false;
-    let s = expr.selectionStart, e = expr.selectionEnd;
+    const field = cell || expr;
+    let s = field.selectionStart, e = field.selectionEnd;
     if (s === e) {                   // sin( 같은 이름은 한 번에 지움
-      const m = expr.value.slice(0, s).match(/(?:[A-Za-z]{2,}\(?|√\(|[\s\S])$/);
+      const m = field.value.slice(0, s).match(/(?:[A-Za-z]{2,}\(?|√\(|[\s\S])$/);
       if (m) s -= m[0].length;
     }
-    return expr.setRangeText("", s, e, "end");
+    return field.setRangeText("", s, e, "end");
   }
   insert(key);
 }
@@ -2467,11 +2805,11 @@ function show(r) {
   $("main").className = r.error ? "error" : "";
   fill($("main"), r.error || (r.approx ? "≈ " : "") + r.main, r.math);
   if (r.math) {                      // 긴 수식은 화면 폭에 맞춰 줄임
-    for (let size = 32; size >= 18; size -= 2) {
+    for (let size = r.matrix ? 28 : 32; size >= (r.matrix ? 12 : 18); size -= 2) {
       $("main").style.fontSize = size + "px";
       if ($("main").scrollWidth <= $("main").clientWidth) break;
     }
-    if ($("main").scrollWidth > $("main").clientWidth) {   // 그래도 넘치면 줄바꿈되는 글자로
+    if (!r.matrix && $("main").scrollWidth > $("main").clientWidth) {   // 그래도 넘치면 줄바꿈되는 글자로
       $("main").textContent = r.main;
       r = {...r, details: r.details.filter(([name]) => name !== "한 줄 식")};
     }
@@ -2598,6 +2936,103 @@ function remember(text, r) {
   $("history").prepend(li);
   if ($("history").children.length > 100) $("history").lastChild.remove();
 }
+
+// ───────── 행렬 입력 ─────────
+const sheets = {};                    // 이름 → {rows, cols, text: [[...]]} 칸에 적은 글자 그대로
+let editing = "A", draft = null;
+
+function blank() { return {rows: 2, cols: 2, text: Array.from({length: 6}, () => Array(6).fill(""))}; }
+
+function edit(name) {
+  editing = name;
+  const saved = sheets[name];
+  draft = saved ? {...saved, text: saved.text.map(row => [...row])} : blank();
+  $("editor").hidden = false;
+  layout();
+}
+
+function layout() {
+  $("tabs").replaceChildren(...["A", "B", "C", "D"].map(name => {
+    const b = document.createElement("button"), saved = sheets[name];
+    b.type = "button"; b.textContent = saved ? `${name} ${saved.rows}×${saved.cols}` : name;
+    b.className = saved ? "stored" : ""; b.setAttribute("aria-pressed", name === editing);
+    b.addEventListener("click", async () => { if (name !== editing && await keep()) edit(name); });
+    return b;
+  }));
+  $("which").textContent = "행렬 " + editing;
+  $("rows").textContent = draft.rows; $("cols").textContent = draft.cols; $("wrong").textContent = "";
+  $("cells").style.gridTemplateColumns = `repeat(${draft.cols}, minmax(0, 1fr))`;
+  const inputs = [];
+  for (let i = 0; i < draft.rows; i++) for (let j = 0; j < draft.cols; j++) {
+    const c = document.createElement("input");
+    c.value = draft.text[i][j]; c.autocomplete = "off"; c.spellcheck = false;
+    c.setAttribute("inputmode", "none"); c.setAttribute("autocapitalize", "off"); c.setAttribute("aria-label", `${i + 1}행 ${j + 1}열`);
+    c.addEventListener("focus", () => { setCell(c); c.select(); });
+    c.addEventListener("keydown", e => {
+      if (e.isComposing) return;
+      const go = {ArrowUp: -draft.cols, ArrowDown: draft.cols}[e.key];
+      if (e.key === "Enter") { e.preventDefault(); nextCell(); }
+      else if (e.key === "=") e.preventDefault();
+      else if (e.key === "ArrowLeft" || e.key === "ArrowRight") { if (!e.shiftKey && step2cell(e.key === "ArrowLeft" ? -1 : 1)) e.preventDefault(); }
+      else if (e.key === "Escape") close();
+      else if (go) { e.preventDefault(); const to = $("cells").children[[...$("cells").children].indexOf(c) + go]; if (to) to.focus(); }
+    });
+    inputs.push(c);
+  }
+  $("cells").replaceChildren(...inputs);
+  inputs[0].focus();
+}
+
+function collect() {                  // 칸의 글자를 draft에 옮김
+  [...$("cells").children].forEach((c, k) => { draft.text[Math.floor(k / draft.cols)][k % draft.cols] = c.value.trim(); });
+}
+
+function nextCell() {
+  const all = [...$("cells").children], next = all[all.indexOf(cell) + 1];
+  (next || $("store")).focus();       // 마지막 칸이면 [저장]으로
+}
+
+// 저장. 잘못된 칸이 있으면 false. 모두 빈칸이면 [저장]을 눌렀을 때만(always) 영행렬로 저장하고,
+// 탭을 옮기며 둘러보기만 했을 때는 저장하지 않는다.
+async function keep(always = false) {
+  collect();
+  const name = editing, mine = draft, starts = [];
+  const all = mine.text.slice(0, mine.rows).map(row => row.slice(0, mine.cols));
+  if (!always && !(name in vars) && all.flat().every(t => !t)) return true;
+  let text = "[";
+  all.forEach((row, i) => row.forEach((t, j) => {
+    text += j ? "," : i ? ";" : ""; starts.push(text.length); text += "(" + (t || "0") + ")";
+  }));
+  const r = all.flat().some(t => t.includes("=")) ? {error: "칸에는 수나 계산식만 넣을 수 있습니다"} : await calculate(text + "]");
+  if (r.error) {
+    $("wrong").textContent = r.error;
+    const k = r.pos == null ? -1 : starts.filter(s => s <= r.pos).length - 1;
+    [...$("cells").children].forEach((c, i) => c.classList.toggle("wrong", i === k));
+    if (k >= 0) $("cells").children[k].focus();
+    return false;
+  }
+  all.forEach((row, i) => row.forEach((t, j) => { mine.text[i][j] = t || "0"; }));   // 빈칸은 0
+  vars[name] = r.raw; sheets[name] = mine;
+  return true;
+}
+
+function close() { $("editor").hidden = true; setCell(null); draft = null; paint(); expr.focus(); }
+async function save() { if (await keep(true)) close(); }
+
+$("store").addEventListener("click", save);
+$("cancel").addEventListener("click", close);
+$("wipe").addEventListener("click", () => { delete vars[editing]; delete sheets[editing]; draft = blank(); layout(); paint(); });
+$("editor").addEventListener("mousedown", e => { if (e.target.closest("button")) e.preventDefault(); });
+document.querySelectorAll("[data-size]").forEach(b => b.addEventListener("click", () => {
+  const [what, by] = b.dataset.size.split(",");
+  collect(); draft[what] = Math.max(1, Math.min(6, draft[what] + +by)); layout();
+}));
+expr.addEventListener("focus", () => setCell(null));
+$("matrix").addEventListener("click", () => {
+  matrixMode = !matrixMode;
+  if (!matrixMode && draft) close();
+  paint(); (cell || expr).focus();
+});
 
 $("wheel").addEventListener("click", () => {
   wheel = !wheel;
