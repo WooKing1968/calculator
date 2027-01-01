@@ -26,9 +26,9 @@ main {
 }
 .calc { background: var(--body); border-radius: 18px; padding: 18px; }
 .lcd { background: var(--lcd); color: var(--lcd-ink); border-radius: 8px; padding: 12px 14px; }
-.status { display: flex; gap: 12px; font-size: 13px; color: var(--lcd-muted); min-height: 20px; }
+.status { display: flex; gap: 8px; font-size: 13px; color: var(--lcd-muted); min-height: 20px; }
 .status b { color: var(--lcd-ink); }
-#matrix { margin-left: auto; }
+#frac { margin-left: auto; }
 #wheel, #matrix { border: 1px solid var(--lcd-muted); border-radius: 5px; background: none;
   color: inherit; font: inherit; padding: 2px 9px; cursor: pointer; }
 #wheel[aria-pressed=true], #matrix[aria-pressed=true] { background: var(--lcd-ink); color: var(--lcd); }
@@ -37,7 +37,7 @@ main {
   width: 100%; border: 0; outline: 0; background: transparent; color: inherit;
   font: 22px/1.5 var(--mono); padding: 2px 0;
 }
-.out { border-top: 1px solid var(--lcd-line); margin-top: 8px; padding-top: 8px; min-height: 142px; }
+.out { border-top: 1px solid var(--lcd-line); margin-top: 4px; padding-top: 8px; min-height: 88px; }
 #main { font: 600 30px/1.3 var(--mono); text-align: right; overflow-wrap: anywhere; }
 #main.error { font-size: 18px; line-height: 1.5; font-family: inherit; color: #9c2413; }
 math { font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", math, serif; font-weight: 400; }
@@ -51,6 +51,18 @@ math { font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", math, 
 #details dt { color: var(--lcd-muted); flex: none; }
 #details dd { margin: 0; font-family: var(--mono); text-align: right; overflow-wrap: anywhere;
   max-height: 110px; overflow-y: auto; }
+#frac { display: flex; align-items: center; gap: 5px; border: 1px solid var(--lcd-muted); border-radius: 5px; background: none; color: inherit;
+  font: inherit; padding: 2px 9px; cursor: pointer; }
+#frac span { display: grid; gap: 4px; position: relative; }
+#frac span::after { content: ""; position: absolute; left: -2px; right: -2px; top: calc(50% - .5px); border-top: 1.5px solid; }
+#frac i { width: 6px; height: 5px; border: 1px solid; }
+#shape { height: 92px; display: flex; align-items: center; overflow: auto hidden; scrollbar-width: none; cursor: text; }
+#shape math { flex: none; margin: auto 0; }
+#shape .box { border: 1.5px dashed var(--lcd-muted); border-radius: 2px; margin: 1px; }
+#shape .box.on { border: 1.5px solid var(--lcd-ink); background: #fff9; }
+#shape .caret { background: #b5301f; animation: blink 1.1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { #shape .caret { animation: none; } }
 #graph { margin: 0 0 22px; }
 .calc #graph { margin: 12px 0 0; }
 #stage { position: relative; aspect-ratio: 1; border-radius: 8px; overflow: hidden; background: #f6f8f5;
@@ -850,7 +862,7 @@ CONSTANTS = {"pi": math.pi, "π": math.pi, "e": math.e}
 
 # ─────────────────────────────── 2. 수식 해석기 ──────────────────────────────
 
-NAMES = sorted([*FUNCTIONS, *TRIG, *INVERSE_TRIG, *HYPERBOLIC, *CONSTANTS, *WHEEL, "Ans", "M", "diff", "x", "y", "z", *MATRIX_NAMES],
+NAMES = sorted([*FUNCTIONS, *TRIG, *INVERSE_TRIG, *HYPERBOLIC, *CONSTANTS, *WHEEL, "Ans", "M", "diff", "frac", "x", "y", "z", *MATRIX_NAMES],
                key=len, reverse=True)
 TOKEN = re.compile(
     r"\s*(?:(?P<num>(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:E[+-]?[0-9]+)?)"
@@ -1062,6 +1074,10 @@ class Parser:
         stop = self.i
         self.close()
 
+        if name == "frac":  # 분수: frac(1, 3) = 1/3
+            if len(args) != 2:
+                raise CalcError("frac에는 분자와 분모가 필요합니다", pos)
+            return self.run(pos, calc, "/", *args, self.wheel)
         if name in TRIG:
             fn, low, high = (lambda x: trig(name, x, self.mode)), 1, 1
         elif name in INVERSE_TRIG:
@@ -2203,7 +2219,7 @@ def describe(x):
             int("".join(map(str, digits))) * 10 ** max(0, exponent) * d)
     out["main"] = decimal_text(value, 15)
     out["approx"] = not exact
-    out["details"].append(["분수", f"{n}/{d}"])
+    out["details"].append(["분수", f"{n}/{d}"] + ([math_element(s_math(x))] if max(abs(n), d) < 10 ** 15 else []))
     if abs(n) > d:
         q, r = divmod(abs(n), d)
         out["details"].append(["대분수", f"{'-' if n < 0 else ''}{q} + {r}/{d}" if n > 0
@@ -2254,10 +2270,12 @@ def calculate_json(text):
   <section class="calc" aria-label="계산기">
     <div class="lcd">
       <div class="status"><b id="mode">DEG</b><span id="mem"></span>
+        <button id="frac" type="button" aria-label="분수 넣기">분수 <span><i></i><i></i></span></button>
         <button id="matrix" type="button" aria-pressed="false">행렬</button>
         <button id="wheel" type="button" aria-pressed="false">휠 이론 꺼짐</button></div>
       <label class="label" for="expr">입력</label>
       <input id="expr" inputmode="none" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="1000" autofocus>
+      <div id="shape" aria-hidden="true"></div>
       <div class="out" aria-live="polite">
         <div class="label">출력</div>
         <div id="main" style="font-size:18px">파이썬을 불러오는 중…</div>
@@ -2299,6 +2317,7 @@ def calculate_json(text):
     <code>cfrac(415/93)</code>은 연분수로 바꾸고, <code>cfrac(4,2,6,7)</code>은 연분수를 계산합니다.<br>
     <code>x^2+y^2=1</code>, <code>y=sin(x)</code>, <code>z=x^2-y^2</code>처럼 등호가 있으면 그래프를 그립니다.<br>
     <b>행렬</b>을 누르면 행렬 버튼이 나옵니다. <code>det([1,2;3,4])</code>처럼 바로 입력해도 됩니다.<br>
+    <b>분수</b>를 누르면 빈칸이 있는 분수가 나옵니다. <code>▶</code>나 <code>Tab</code>으로 다음 빈칸으로 갑니다.<br>
     <code>diff(x^3)</code>은 x에 대해 미분하고, <code>diff(x^3,2)</code>는 x=2에서의 미분계수를 구합니다.</p>
     <div class="head"><h2>계산 기록</h2><button id="save" type="button">저장</button><button id="load" type="button">불러오기</button><button id="clear" type="button">비우기</button></div>
     <input id="file" type="file" accept=".json,application/json" hidden>
@@ -2345,7 +2364,7 @@ const buttons = KEYS.map((k, i) => {
   b.type = "button"; b.textContent = k[0]; b.className = k[2] || "";
   if (NAMES[k[0]]) b.setAttribute("aria-label", NAMES[k[0]]);
   b.addEventListener("mousedown", e => e.preventDefault());   // 입력창의 커서 유지
-  b.addEventListener("click", () => press(keyAt(i)[1]));
+  b.addEventListener("click", () => (press(keyAt(i)[1]), preview()));
   $("keys").append(b);
   return b;
 });
@@ -2391,8 +2410,13 @@ function setCell(c) {                 // 행렬 칸에 입력하는 동안에는
 function move(step) {
   if (cell && step2cell(step)) return;
   const field = cell || expr;
-  const p = Math.max(0, Math.min(field.value.length, field.selectionStart + step));
-  field.setSelectionRange(p, p); fresh = false;
+  const {value, selectionStart: a, selectionEnd: b} = field;
+  let p = step > 0 ? (value[a] === "□" ? a + 1 : a) + 1 : a - 1;
+  if (value[a] === "□" && step > 0 && a === b) p = a + 1;
+  const word = /[A-Za-z]{2,}\($/, from = value.slice(0, step > 0 ? p : a).match(word);
+  if (step < 0 && from) p = a - from[0].length;            // sin( 같은 이름은 한 번에 건너뜀
+  if (step > 0) { const ahead = value.slice(a).match(/^[A-Za-z]{2,}\(/); if (ahead && a === b) p = a + ahead[0].length; }
+  choose(field, Math.max(0, Math.min(value.length, p))); fresh = false;
 }
 
 function clearAll() {
@@ -2423,6 +2447,7 @@ function press(key) {
   if (key === "@back") {
     fresh = false;
     const field = cell || expr;
+    if (eraseFraction(field)) return;
     let s = field.selectionStart, e = field.selectionEnd;
     if (s === e) {                   // sin( 같은 이름은 한 번에 지움
       const m = field.value.slice(0, s).match(/(?:[A-Za-z]{2,}\(?|√\(|[\s\S])$/);
@@ -2901,6 +2926,7 @@ async function reveal(r) {           // 큰 수: 근삿값을 먼저 보여 주�
 async function equals() {
   const text = expr.value, id = ++seq;
   if (!text.trim()) return;
+  if (text.includes("□")) { show({error: "빈칸(□)을 모두 채우세요"}); choose(expr, text.indexOf("□")); return preview(); }
   $("details").replaceChildren(); $("main").className = ""; $("main").textContent = "계산 중…";
   const r = await calculate(text);
   if (id !== seq) return;            // 그 사이 새 계산이나 AC가 있었으면 무시
@@ -2949,7 +2975,7 @@ function entry(record) {
   b.append(s, v); li.append(b);
   b.addEventListener("click", () => {
     seq++; expr.value = record.expr; fresh = false; expr.focus();
-    expr.setSelectionRange(record.expr.length, record.expr.length);
+    expr.setSelectionRange(record.expr.length, record.expr.length); preview();
   });
   return li;
 }
@@ -3061,6 +3087,198 @@ $("file").addEventListener("change", () => {
   $("file").value = "";               // 같은 파일을 다시 골라도 작동하도록
   if (file) loadRecords(file);
 });
+
+// ───────── 입력한 식을 수식 모양으로 (번분수 입력) ─────────
+// 식의 원본은 언제나 입력창의 글자이고, 여기서는 그 글자를 읽어 모양만 보여 준다. □는 채워야 할 빈칸.
+const WORDS = ["cfrac", "invmod", "floor", "asinh", "acosh", "atanh", "trans", "frac", "sqrt", "cbrt", "root", "rank", "sinh", "cosh", "tanh",
+  "asin", "acos", "atan", "base", "diff", "nDay", "ceil", "sin", "cos", "tan", "log", "exp", "abs", "gcd", "lcm", "mod", "moq", "nCr", "nPr",
+  "det", "inv", "adj", "Ans", "ln", "tr", "pi"];
+const PIECE = new RegExp("[0-9]+\\.?[0-9]*(?:E[+-]?[0-9]+)?|\\.[0-9]+(?:E[+-]?[0-9]+)?|" + WORDS.join("|") + "|[^\\s]", "gu");
+
+function typeset(text, caret, end) {
+  const tokens = [...text.matchAll(PIECE)].map(m => ({t: m[0], s: m.index, e: m.index + m[0].length}));
+  let i = 0, shown = caret !== end;   // 범위를 고른 상태면 커서를 그리지 않음
+  const bar = '<mspace class="caret" width="2px" height="0.75em" depth="0.2em"/>';
+  const row = h => `<mrow>${h}</mrow>`;
+  // 번분수에서 어느 줄이 가운데 줄인지 보이도록 위아래에 여백을 둔다
+  const half = h => { const gap = `<mspace width="${h.includes("<mfrac") ? 0.35 : 0.12}em"/>`; return `<mrow displaystyle="true">${gap}${h}${gap}</mrow>`; };
+  const over = (a, b) => `<mfrac>${half(a)}${half(b)}</mfrac>`;
+  const safe = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const at = p => { if (shown || p !== caret) return ""; shown = true; return bar; };
+  const leaf = (tag, k, name = k.t) => {
+    if (tag === "mn" && !shown && caret > k.s && caret < k.e) {
+      shown = true; const cut = caret - k.s;
+      return `<mn data-s="${k.s}" data-e="${caret}">${k.t.slice(0, cut)}</mn>${bar}<mn data-s="${caret}" data-e="${k.e}">${k.t.slice(cut)}</mn>`;
+    }
+    const before = !shown && caret > k.s && caret < k.e ? at(caret) : at(k.s);
+    return before + `<${tag} data-s="${k.s}" data-e="${k.e}">${safe(name)}</${tag}>` + at(k.e);
+  };
+  const box = (s, e, on) => `<mspace class="box${on ? " on" : ""}" width="0.62em" height="0.66em" depth="0.1em" data-s="${s}" data-e="${e}"/>`;
+  const empty = () => { const p = i < tokens.length ? tokens[i].s : text.length, on = !shown && caret === p; if (on) shown = true; return box(p, p, on); };
+  const peek = t => i < tokens.length && tokens[i].t === t;
+
+  function list(close) {              // 쉼표로 나뉜 값들
+    const out = [], marks = [];
+    for (;;) {
+      out.push(sequence([",", close]));
+      if (!peek(",")) break;
+      marks.push(tokens[i++]);
+    }
+    const last = peek(close) ? tokens[i++] : null;
+    return {out, marks, last};
+  }
+  const bracket = (open, inner, shut) => row(leaf("mo", open) + inner + (shut ? leaf("mo", shut) : ""));
+
+  function primary() {                // {h: 모양, bare: 바깥 괄호를 뺀 모양}
+    const k = tokens[i];
+    if (!k || ",;)]+*×·÷/=^!%".includes(k.t) || k.t === "-" || k.t === "−") { const h = empty(); return {h, bare: h}; }
+    i++;
+    if (/^[0-9.]/.test(k.t)) { const h = leaf("mn", k); return {h, bare: h}; }
+    if (k.t === "□") { const on = caret <= k.s && end >= k.e || caret === end && (caret === k.s || caret === k.e); if (caret === end && on) shown = true; const h = box(k.s, k.e, on); return {h, bare: h}; }
+    if (k.t === "(") {
+      const first = at(k.s) ? bar : "", inner = sequence([")"]), shut = peek(")") ? tokens[i++] : null;
+      const tail = shut ? at(shut.e) : "";
+      return {h: first + row(`<mo data-s="${k.s}" data-e="${k.e}">(</mo>${inner}${shut ? `<mo data-s="${shut.s}" data-e="${shut.e}">)</mo>` : ""}`) + tail, bare: first + row(inner) + tail};
+    }
+    if (k.t === "[") {
+      let h = leaf("mo", k);
+      while (i < tokens.length && !peek("]")) { h += sequence([",", ";", "]"]); if (peek(",") || peek(";")) h += leaf("mo", tokens[i++]); else break; }
+      if (peek("]")) h += leaf("mo", tokens[i++]);
+      return {h: row(h), bare: row(h)};
+    }
+    if (k.t === "√") { const first = at(k.s), h = `${first}<msqrt>${primary().bare}</msqrt>`; return {h, bare: h}; }
+    if (WORDS.includes(k.t) && peek("(")) {
+      const open = tokens[i], shape = {frac: 2, sqrt: 1, cbrt: 1, root: 2, abs: 1}[k.t];
+      if (!shape) {
+        const name = leaf("mi", k); i++;
+        const {out, marks, last} = list(")");
+        let inner = ""; out.forEach((h, n) => { inner += h + (marks[n] ? leaf("mo", marks[n]) : ""); });
+        const h = name + bracket(open, inner, last); return {h, bare: h};
+      }
+      i++;
+      const first = !shown && caret >= k.s && caret < open.e ? at(caret) : "";
+      const {out, marks, last} = list(")");
+      while (out.length < shape) out.push(empty());
+      const extra = out.slice(shape).map((h, n) => "<mo>,</mo>" + h).join("");
+      let h = k.t === "frac" ? over(out[0], out[1] + extra)
+        : k.t === "sqrt" ? `<msqrt>${out[0]}${extra}</msqrt>` : k.t === "cbrt" ? `<mroot><mrow>${out[0]}${extra}</mrow><mn>3</mn></mroot>`
+        : k.t === "root" ? `<mroot><mrow>${out[1]}${extra}</mrow><mrow>${out[0]}</mrow></mroot>` : row(`<mo>|</mo>${out[0]}${extra}<mo>|</mo>`);
+      h = first + h + (last ? at(last.e) : ""); return {h, bare: h};
+    }
+    const h = /^[A-Za-zπ]/u.test(k.t) ? leaf("mi", k, k.t === "pi" ? "π" : k.t) : leaf("mo", k);
+    return {h, bare: h};
+  }
+
+  function operand() {
+    let v = primary();
+    while (peek("!") || peek("%")) { const h = v.h + leaf("mo", tokens[i++]); v = {h, bare: h}; }
+    if (peek("^")) {
+      const k = tokens[i++], first = at(k.s), up = signed(), h = `<msup>${row(v.h + first)}${row(up.bare)}</msup>`;
+      v = {h, bare: h};
+    }
+    return v;
+  }
+  function signed() {
+    if (peek("-") || peek("−") || peek("+")) { const s = leaf("mo", tokens[i++], "−"), v = signed(); return {h: row(s + v.h), bare: row(s + v.h)}; }
+    return operand();
+  }
+
+  function sequence(stop) {
+    const items = [];                 // {h, bare, value: 수나 식인지}
+    let divided = false;
+    while (i < tokens.length && !stop.includes(tokens[i].t)) {
+      const k = tokens[i], last = items.at(-1);
+      if (k.t === "/" && last && last.value && !divided) {   // a/b는 위아래 분수로
+        i++; const first = at(k.s), below = signed(), h = over(last.bare + first, below.bare);
+        items[items.length - 1] = {h, bare: h, value: true};
+      } else if ("+-−*×·÷/=,;)]".includes(k.t)) {
+        if (k.t === "÷" || k.t === "/") divided = true;
+        if ("+-−=,;".includes(k.t)) divided = false;
+        i++; items.push({h: leaf("mo", k, {"*": "×", "-": "−", "/": "÷"}[k.t] || k.t)});
+        const sign = "+-−".includes(k.t), next = tokens[i];   // 연산자 뒤가 비었으면 빈칸
+        if (!sign && "*×·÷/".includes(k.t) && (!next || stop.includes(next.t))) items.push({h: empty(), value: true});
+      } else items.push({...operand(), value: true});
+    }
+    if (!items.length) return empty();
+    return items.map(v => v.h).join("");
+  }
+  const body = sequence([]);
+  return `<math displaystyle="true"><mrow>${body}</mrow></math>`;
+}
+
+function preview() {
+  const field = cell || expr, area = $("shape"), text = field.value;
+  const active = document.activeElement === field;
+  area.innerHTML = text.trim() ? typeset(text, active ? field.selectionStart : -1, active ? field.selectionEnd : -1) : "";
+  const m = area.firstChild;
+  if (!m) return;
+  for (let size = 26; size >= 11; size--) {
+    m.style.fontSize = size + "px";
+    if (area.scrollHeight <= area.clientHeight && area.scrollWidth <= area.clientWidth) break;
+  }
+  const mark = area.querySelector(".caret, .on");
+  if (mark && area.scrollWidth > area.clientWidth) area.scrollLeft += mark.getBoundingClientRect().left - area.getBoundingClientRect().left - area.clientWidth * 0.6;
+}
+
+function choose(field, p) {           // 커서를 p로. 빈칸 앞이면 빈칸을 통째로 고름
+  field.focus();
+  field.setSelectionRange(p, field.value[p] === "□" ? p + 1 : p);
+}
+
+function addFraction() {              // 고른 글자가 있으면 그것을 분자로
+  const field = cell || expr;
+  field.focus();
+  const picked = fresh && !cell ? "" : field.value.slice(field.selectionStart, field.selectionEnd);
+  const top = picked && picked !== "□" ? picked : "□", text = `frac(${top},□)`;
+  insert(text);
+  choose(field, field.selectionStart - (top === "□" ? text.length - 5 : 2));
+  preview();
+}
+
+// frac(…) 전체의 범위. 여는 괄호나 닫는 괄호의 위치로 찾는다.
+function fractionAt(text, p) {
+  const stack = [];
+  for (let k = 0; k < text.length; k++) {
+    if (text[k] === "(" || text[k] === "[") stack.push(k);
+    else if ((text[k] === ")" || text[k] === "]") && stack.length) {
+      const open = stack.pop(), s = open - 4;
+      if ((open === p || k === p) && /(^|[^A-Za-z])frac$/.test(text.slice(0, open))) return [s, k + 1];
+    } else if (text[k] === "," && k === p && stack.length && /(^|[^A-Za-z])frac$/.test(text.slice(0, stack.at(-1)))) return "comma";
+  }
+  return null;
+}
+
+function eraseFraction(field) {       // 분수의 틀 앞에서 지우기: 전체를 고르고, 한 번 더 누르면 지워짐. 처리했으면 true
+  const p = field.selectionStart;
+  if (p !== field.selectionEnd || !p || !"(),".includes(field.value[p - 1])) return false;
+  const found = fractionAt(field.value, p - 1);
+  if (!found) return false;
+  if (found === "comma") choose(field, p - 1); else field.setSelectionRange(...found);
+  return true;
+}
+
+$("frac").addEventListener("mousedown", e => e.preventDefault());
+$("frac").addEventListener("click", addFraction);
+$("shape").addEventListener("mousedown", e => {
+  e.preventDefault();
+  const field = cell || expr, k = e.target.closest("[data-s]");
+  fresh = false;
+  if (!k) { choose(field, field.value.length); return preview(); }
+  const r = k.getBoundingClientRect(), s = +k.dataset.s, n = +k.dataset.e;
+  choose(field, field.value[s] === "□" ? s : s + Math.round((e.clientX - r.left) / r.width * (n - s)));
+  preview();
+});
+document.addEventListener("selectionchange", preview);
+for (const type of ["input", "focusin", "focusout"]) document.addEventListener(type, () => requestAnimationFrame(preview));
+document.addEventListener("keydown", e => {
+  const field = e.target;
+  if (field !== expr && field !== cell) return;
+  if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey && eraseFraction(field)) { e.preventDefault(); fresh = false; }
+  else if (e.key === "Tab" && !e.shiftKey && field.value.includes("□")) {   // 다음 빈칸으로
+    const p = field.value.indexOf("□", field.selectionEnd);
+    e.preventDefault(); fresh = false; choose(field, p < 0 ? field.value.indexOf("□") : p);
+  }
+}, true);
 
 // ───────── 행렬 입력 ─────────
 const sheets = {};                    // 이름 → {rows, cols, text: [[...]]} 칸에 적은 글자 그대로
