@@ -125,6 +125,7 @@ math { font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", math, 
 .keys button:hover { filter: brightness(1.1); }
 .keys button:active { transform: translateY(1px); }
 button:focus-visible { outline: 3px solid #5bb0e8; outline-offset: 1px; }
+.guide { display: inline-block; margin: 2px 0 10px; color: #1d565c; font-weight: 600; font-size: 15px; }
 h1 { font-size: 22px; margin: 4px 0 6px; }
 h2 { font-size: 16px; margin: 0; }
 .side p { margin: 0 0 22px; color: var(--muted); font-size: 14px; line-height: 1.65; word-break: keep-all; }
@@ -2314,6 +2315,7 @@ def calculate_json(text):
   </section>
   <section class="side">
     <h1>공학용 계산기</h1>
+    <a class="guide" href="guide.html">사용법 자세히 보기</a>
     <p>키보드로도 입력할 수 있습니다. <code>Enter</code>는 계산, <code>Esc</code>는 전체 지우기입니다.<br>
     <code>log(x)</code>는 상용로그, <code>log(2,8)</code>은 밑이 2인 로그, <code>root(3,8)</code>은 세제곱근입니다.<br>
     <b>휠 이론</b>을 켜면 0으로 나눌 수 있습니다. <code>1/0</code>은 ∞, <code>0/0</code>은 ⊥입니다.<br>
@@ -3404,6 +3406,10 @@ expr.addEventListener("input", () => { fresh = false; });
 expr.addEventListener("click", () => { fresh = false; });
 paint();
 expr.focus();
+if (location.hash.startsWith("#q=")) {    // 사용법 문서의 예제 링크: 식을 넣고 바로 계산
+  try { expr.value = decodeURIComponent(location.hash.slice(3)).slice(0, 1000); } catch { /* 잘못된 주소 */ }
+  preview(); equals();
+}
 </script>
 </body>
 </html>
